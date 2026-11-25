@@ -1,11 +1,13 @@
 use anyhow::{Context, Result};
 use dialect_coach_shared::{Dialect, DialectDocument};
+use futures_util::{TryStreamExt, stream::FuturesOrdered};
 use qdrant_client::Qdrant;
 use qdrant_client::QdrantError;
 use qdrant_client::qdrant::r#match::MatchValue;
 use qdrant_client::qdrant::{
     Condition, CreateFieldIndexCollectionBuilder, FieldType, Filter, QueryPointsBuilder,
 };
+use tokio::sync::Semaphore;
 
 pub(crate) const COLLECTION_NAME: &str = "dialect_documents_v2";
 
@@ -235,43 +237,67 @@ impl QdrantService {
         })
     }
 
-    /// Search by keyword vector (multiple embeddings, returns combined results)
+    /// Search by keyword vector (multiple embeddings, returns combined results in keyword order).
+    /// Keyword queries overlap; each query attempt holds one permit from `budget`.
     pub async fn search_by_keywords(
         &self,
         keyword_embeddings: &[Vec<f32>],
         dialect: &Dialect,
         formality: Option<&dialect_coach_shared::Formality>,
         limit_per_keyword: usize,
+        budget: &Semaphore,
     ) -> Result<Vec<(DialectDocument, f32)>> {
         let filter = Self::build_dialect_filter(dialect, formality);
-        let mut all_results = Vec::new();
+        let results: Vec<_> = keyword_embeddings
+            .iter()
+            .map(|embedding| {
+                self.search_keyword(embedding, &filter, dialect, limit_per_keyword, budget)
+            })
+            .collect::<FuturesOrdered<_>>()
+            .try_collect()
+            .await?;
+        Ok(results.concat())
+    }
 
-        for embedding in keyword_embeddings {
-            let results = Self::retry_qdrant_operation(
-                || {
-                    self.search_named_vector(
-                        "keyword",
-                        embedding,
-                        filter.clone(),
-                        limit_per_keyword,
-                    )
-                },
-                3,
-            )
+    async fn search_keyword(
+        &self,
+        embedding: &[f32],
+        filter: &Filter,
+        dialect: &Dialect,
+        limit: usize,
+        budget: &Semaphore,
+    ) -> Result<Vec<(DialectDocument, f32)>> {
+        Self::retry_qdrant_operation(
+            || self.keyword_query_attempt(embedding, filter, limit, budget),
+            3,
+        )
+        .await
+        .map_err(|e| Self::keyword_search_error(dialect, limit, e))
+    }
+
+    fn keyword_search_error(dialect: &Dialect, limit: usize, e: anyhow::Error) -> anyhow::Error {
+        anyhow::anyhow!(
+            "Failed to search keyword vector for dialect {} (limit: {}): {}",
+            dialect.name(),
+            limit,
+            e
+        )
+    }
+
+    /// One keyword query attempt; its permit is released before any retry backoff.
+    async fn keyword_query_attempt(
+        &self,
+        embedding: &[f32],
+        filter: &Filter,
+        limit: usize,
+        budget: &Semaphore,
+    ) -> Result<Vec<(DialectDocument, f32)>, QdrantError> {
+        let _permit = budget
+            .acquire()
             .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to search keyword vector for dialect {} (limit: {}): {}",
-                    dialect.name(),
-                    limit_per_keyword,
-                    e
-                )
-            })?;
-
-            all_results.extend(results);
-        }
-
-        Ok(all_results)
+            .expect("keyword query budget stays open");
+        self.search_named_vector("keyword", embedding, filter.clone(), limit)
+            .await
     }
 
     /// Get collection info for debugging
@@ -320,6 +346,19 @@ mod tests {
         let dialect = Dialect::SpanishArgentinian;
         let _filter = Filter::must([Condition::matches("dialect", dialect.name().to_string())]);
         // If this compiles, the filter is correctly constructed
+    }
+
+    #[test]
+    fn test_keyword_search_error_names_dialect_and_limit() {
+        let error = QdrantService::keyword_search_error(
+            &Dialect::SpanishArgentinian,
+            5,
+            anyhow::anyhow!("down"),
+        );
+        assert_eq!(
+            error.to_string(),
+            "Failed to search keyword vector for dialect Argentinian Spanish (limit: 5): down"
+        );
     }
 
     #[tokio::test]

@@ -924,31 +924,31 @@ mod activity_tests {
         assert!(!calls[0].contains("analysis"));
     }
 
-    #[tokio::test]
-    async fn goal_failure_retains_concurrent_scores_and_both_usage_records() {
-        let mistake = Mistake::new(
-            "ruta".into(),
-            "ruta".into(),
-            dialect_coach_shared::MistakeCategory::Other {
-                context: "route".into(),
-            },
-        );
-        let agent = Arc::new(GoalAgent {
+    /// A goal agent whose goal call fails while the score call must run at the same time.
+    fn failing_goal_agent_alongside_scores(score_id: Uuid) -> Arc<GoalAgent> {
+        Arc::new(GoalAgent {
             failure: true,
             wrong_count: false,
             calls: Mutex::new(vec![]),
             barrier: Some(Arc::new(tokio::sync::Barrier::new(2))),
-            score_id: mistake.id,
-        });
-        let (result, usage) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            run(agent, &context(), &[mistake.clone()]),
-        )
-        .await
-        .expect("analysis categories must run concurrently");
-        let result = result.unwrap();
-        assert!(result.mistake_scores.contains_key(&mistake.id));
-        assert!(result.goal_completion.is_none());
+            score_id,
+        })
+    }
+
+    #[tokio::test]
+    async fn goal_failure_retains_concurrent_scores_and_both_usage_records() {
+        let category = dialect_coach_shared::MistakeCategory::Other {
+            context: "route".into(),
+        };
+        let mistake = Mistake::new("ruta".into(), "ruta".into(), category);
+        let agent = failing_goal_agent_alongside_scores(mistake.id);
+        let context = context();
+        let analysis = run(agent, &context, std::slice::from_ref(&mistake));
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(2), analysis).await;
+        let (result, usage) = finished.expect("analysis categories must run concurrently");
+        let scores = result.unwrap();
+        assert!(scores.mistake_scores.contains_key(&mistake.id));
+        assert!(scores.goal_completion.is_none());
         assert_eq!(usage.len(), 2);
     }
 

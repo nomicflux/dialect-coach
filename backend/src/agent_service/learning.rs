@@ -13,10 +13,21 @@ use super::util::{
     JSON_OUTPUT_INSTRUCTION, format_learning_items_context, normalize_json_response,
 };
 
+/// Learning output together with the usage its requests returned.
+type LearningStage = (Result<LearningAgentOutput>, Vec<AgentUsage>);
+
+/// The turn input that learning analyzes, which decides when learning can start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LearningTarget<'a> {
+    LearnerMessage,
+    PreviousAssistant(&'a str),
+    CurrentAssistant(&'a str),
+}
+
 #[derive(Debug, Clone)]
 pub struct LearningAgentParams<'a> {
     pub user_message: &'a str,
-    pub assistant_response: &'a str,
+    pub target: LearningTarget<'a>,
     pub dialect: Dialect,
     pub formality: Formality,
     pub teaching_mode: TeachingMode,
@@ -124,79 +135,58 @@ impl LearningAgent {
         Self { agent }
     }
 
-    pub async fn generate_learning_items(
-        &self,
-        params: &LearningAgentParams<'_>,
-    ) -> (Result<LearningAgentOutput>, Vec<AgentUsage>) {
-        tracing::info!(
-            "Learning agent called: teaching_mode={:?}, total_items={}",
-            params.teaching_mode,
-            params.past_mistakes.len()
-                + params.past_explained.len()
-                + params.past_translated.len()
-                + params.past_exploratory.len()
-        );
-
+    pub async fn generate_learning_items(&self, params: &LearningAgentParams<'_>) -> LearningStage {
+        log_learning_call(params);
         if Self::skip_mode(&params.teaching_mode) {
             return (Ok(LearningAgentOutput::empty()), Vec::new());
         }
-
-        // ErrorFinding mode: analyze how user handled intentional errors
-        if params.teaching_mode == TeachingMode::ErrorFinding {
-            return self.generate_error_finding_items(params).await;
+        if let Err(e) = check_learning_target(params) {
+            return (Err(e), Vec::new());
         }
-
+        if let LearningTarget::PreviousAssistant(previous) = params.target {
+            return self.generate_error_finding_items(params, previous).await;
+        }
         if should_skip_learning_call(params) {
-            tracing::info!(
-                "Skipping learning agent call - {} total items (≥100)",
-                params.past_mistakes.len()
-                    + params.past_explained.len()
-                    + params.past_translated.len()
-                    + params.past_exploratory.len()
-            );
+            log_learning_skip(params);
             return (Ok(LearningAgentOutput::empty()), Vec::new());
         }
+        self.generate_standard_items(params).await
+    }
 
+    async fn generate_standard_items(
+        &self,
+        params: &LearningAgentParams<'_>,
+    ) -> (Result<LearningAgentOutput>, Vec<AgentUsage>) {
         let limits = calculate_learning_limits(params);
         let system_content = build_learning_system_content(params, &limits);
-        tracing::debug!(
-            "Learning system content sent to Claude:\n{}",
-            system_content
-        );
+        tracing::debug!("Learning system content sent to Claude:\n{system_content}");
         let prompt = build_learning_prompt(params);
         tracing::debug!("Learning prompt sent to Claude:\n{}", prompt);
-
-        let request = CompletionRequest {
-            format: CompletionFormat::Json,
-            preamble: &system_content,
-            prompt: &prompt,
-            history: &[],
-            max_tokens: 512,
-            temperature: 0.0,
-        };
-
+        let request = learning_request(&system_content, &prompt, 0.0);
         let (result, usage) = retry_completion_call(self.agent.as_ref(), &request, 3).await;
         match result {
             Ok(response) => {
                 self.handle_successful_completion(response, usage, params, &system_content, &prompt)
                     .await
             }
-            Err(e) => (
-                Err(e.context(format!(
-                    "Failed to get learning items from provider {} model {}",
-                    self.agent.provider(),
-                    self.agent.model()
-                ))),
-                usage,
-            ),
+            Err(e) => (Err(e.context(self.failure_context())), usage),
         }
+    }
+
+    fn failure_context(&self) -> String {
+        format!(
+            "Failed to get learning items from provider {} model {}",
+            self.agent.provider(),
+            self.agent.model()
+        )
     }
 
     async fn generate_error_finding_items(
         &self,
         params: &LearningAgentParams<'_>,
+        previous: &str,
     ) -> (Result<LearningAgentOutput>, Vec<AgentUsage>) {
-        let (result, usage) = self.call_error_finding_agent(params).await;
+        let (result, usage) = self.call_error_finding_agent(params, previous).await;
         match result {
             Ok(mistakes) => (
                 Ok(LearningAgentOutput {
@@ -214,20 +204,12 @@ impl LearningAgent {
     async fn call_error_finding_agent(
         &self,
         params: &LearningAgentParams<'_>,
+        previous: &str,
     ) -> (Result<Vec<(Mistake, u8)>>, Vec<AgentUsage>) {
         let limits = calculate_learning_limits(params);
         let system_content = build_learning_system_content(params, &limits);
-        let prompt = build_error_finding_prompt(params);
-
-        let request = CompletionRequest {
-            format: CompletionFormat::Json,
-            preamble: &system_content,
-            prompt: &prompt,
-            history: &[],
-            max_tokens: 512,
-            temperature: 0.5,
-        };
-
+        let prompt = build_error_finding_prompt(params, previous);
+        let request = learning_request(&system_content, &prompt, 0.5);
         let (result, usage) = retry_completion_call(self.agent.as_ref(), &request, 3).await;
         match result {
             Ok(response) => {
@@ -240,6 +222,60 @@ impl LearningAgent {
 
     fn skip_mode(mode: &TeachingMode) -> bool {
         matches!(mode, TeachingMode::Immersive | TeachingMode::Debug)
+    }
+}
+
+fn log_learning_call(params: &LearningAgentParams<'_>) {
+    tracing::info!(
+        "Learning agent called: teaching_mode={:?}, total_items={}",
+        params.teaching_mode,
+        params.past_mistakes.len()
+            + params.past_explained.len()
+            + params.past_translated.len()
+            + params.past_exploratory.len()
+    );
+}
+
+fn log_learning_skip(params: &LearningAgentParams<'_>) {
+    tracing::info!(
+        "Skipping learning agent call - {} total items (≥100)",
+        params.past_mistakes.len()
+            + params.past_explained.len()
+            + params.past_translated.len()
+            + params.past_exploratory.len()
+    );
+}
+
+fn check_learning_target(params: &LearningAgentParams<'_>) -> Result<()> {
+    use LearningTarget::*;
+    use TeachingMode::*;
+    let agrees = matches!(
+        (params.teaching_mode, params.target),
+        (Corrective, LearnerMessage)
+            | (ErrorFinding, PreviousAssistant(_))
+            | (Explanatory | StoryTeller, CurrentAssistant(_))
+    );
+    anyhow::ensure!(
+        agrees,
+        "Learning target {:?} does not match teaching mode {:?}",
+        params.target,
+        params.teaching_mode
+    );
+    Ok(())
+}
+
+fn learning_request<'a>(
+    preamble: &'a str,
+    prompt: &'a str,
+    temperature: f64,
+) -> CompletionRequest<'a> {
+    CompletionRequest {
+        format: CompletionFormat::Json,
+        preamble,
+        prompt,
+        history: &[],
+        max_tokens: 512,
+        temperature,
     }
 }
 
@@ -437,33 +473,28 @@ fn build_existing_items_section(params: &LearningAgentParams<'_>) -> String {
 }
 
 fn build_learning_prompt(params: &LearningAgentParams<'_>) -> String {
-    let (user_section, asst_section) = match params.teaching_mode {
-        TeachingMode::Corrective => (
-            format!("LATEST USER MESSAGE:\n{}\n\n", params.user_message),
-            String::new(),
-        ),
-        TeachingMode::Explanatory | TeachingMode::StoryTeller => (
-            String::new(),
-            format!("ASSISTANT RESPONSE:\n{}\n\n", params.assistant_response),
-        ),
-        _ => (String::new(), String::new()),
+    let target_section = match params.target {
+        LearningTarget::LearnerMessage => {
+            format!("LATEST USER MESSAGE:\n{}\n\n", params.user_message)
+        }
+        LearningTarget::CurrentAssistant(response) => {
+            format!("ASSISTANT RESPONSE:\n{}\n\n", response)
+        }
+        LearningTarget::PreviousAssistant(_) => String::new(),
     };
-
     format!(
-        "{}{}\
-        PREVIOUS LEARNING ITEMS:\n{}\n",
-        user_section,
-        asst_section,
+        "{}PREVIOUS LEARNING ITEMS:\n{}\n",
+        target_section,
         build_existing_items_section(params)
     )
 }
 
-fn build_error_finding_prompt(params: &LearningAgentParams<'_>) -> String {
+fn build_error_finding_prompt(params: &LearningAgentParams<'_>, previous: &str) -> String {
     format!(
         "PREVIOUS ASSISTANT MESSAGE:\n{}\n\n\
         LATEST USER MESSAGE:\n{}\n\n\
         Analyze the assistant's message for errors. REPORT ONLY ERRORS THAT THE USER EXPLICITLY ADDRESSED (corrected or repeated).",
-        params.assistant_response, params.user_message
+        previous, params.user_message
     )
 }
 
@@ -571,38 +602,53 @@ mod tests {
         Translated,
     };
 
+    /// One previously logged item of each kind.
+    struct SampleItems {
+        mistakes: Vec<Mistake>,
+        explained: Vec<Explained>,
+        translated: Vec<Translated>,
+        exploratory: Vec<Exploratory>,
+    }
+
+    impl SampleItems {
+        fn new() -> Self {
+            let category = MistakeCategory::SpellingError {
+                context: "habla".to_string(),
+            };
+            let mistake = Mistake::new("hablar".to_string(), "habla".to_string(), category);
+            let translated = Translated::new("house".to_string(), "casa".to_string(), None);
+            let try_out = (
+                "Prueba pretérito".to_string(),
+                "Cuenta algo breve".to_string(),
+            );
+            Self {
+                mistakes: vec![mistake],
+                explained: vec![Explained::new("órale".to_string(), "Slang".to_string())],
+                translated: vec![translated],
+                exploratory: vec![Exploratory::new(try_out.0, try_out.1)],
+            }
+        }
+
+        fn corrective_params(&self) -> LearningAgentParams<'_> {
+            LearningAgentParams {
+                user_message: "¿Cómo estás?",
+                target: LearningTarget::LearnerMessage,
+                dialect: Dialect::SpanishMexican,
+                formality: Formality::Informal,
+                teaching_mode: TeachingMode::Corrective,
+                past_mistakes: &self.mistakes,
+                past_explained: &self.explained,
+                past_translated: &self.translated,
+                past_exploratory: &self.exploratory,
+                language_option: &None,
+            }
+        }
+    }
+
     #[test]
     fn test_build_learning_system_content_contains_directives() {
-        let mistakes = vec![Mistake::new(
-            "hablar".to_string(),
-            "habla".to_string(),
-            MistakeCategory::SpellingError {
-                context: "habla".to_string(),
-            },
-        )];
-        let explained = vec![Explained::new("órale".to_string(), "Slang".to_string())];
-        let translated = vec![Translated::new(
-            "house".to_string(),
-            "casa".to_string(),
-            None,
-        )];
-        let exploratory = vec![Exploratory::new(
-            "Prueba pretérito".to_string(),
-            "Cuenta algo breve".to_string(),
-        )];
-
-        let params = LearningAgentParams {
-            user_message: "¿Cómo estás?",
-            assistant_response: "Todo bien, ¿y tú?",
-            dialect: Dialect::SpanishMexican,
-            formality: Formality::Informal,
-            teaching_mode: TeachingMode::Corrective,
-            past_mistakes: &mistakes,
-            past_explained: &explained,
-            past_translated: &translated,
-            past_exploratory: &exploratory,
-            language_option: &None,
-        };
+        let items = SampleItems::new();
+        let params = items.corrective_params();
         let limits = calculate_learning_limits(&params);
         let content = build_learning_system_content(&params, &limits);
         assert!(content.contains("LEARNING AGENT ROLE"));
@@ -612,36 +658,8 @@ mod tests {
 
     #[test]
     fn test_build_learning_prompt_includes_sections() {
-        let mistakes = vec![Mistake::new(
-            "hablar".to_string(),
-            "habla".to_string(),
-            MistakeCategory::SpellingError {
-                context: "habla".to_string(),
-            },
-        )];
-        let explained = vec![Explained::new("órale".to_string(), "Slang".to_string())];
-        let translated = vec![Translated::new(
-            "house".to_string(),
-            "casa".to_string(),
-            None,
-        )];
-        let exploratory = vec![Exploratory::new(
-            "Prueba pretérito".to_string(),
-            "Cuenta algo breve".to_string(),
-        )];
-
-        let params = LearningAgentParams {
-            user_message: "¿Cómo estás?",
-            assistant_response: "Todo bien, ¿y tú?",
-            dialect: Dialect::SpanishMexican,
-            formality: Formality::Informal,
-            teaching_mode: TeachingMode::Corrective,
-            past_mistakes: &mistakes,
-            past_explained: &explained,
-            past_translated: &translated,
-            past_exploratory: &exploratory,
-            language_option: &None,
-        };
+        let items = SampleItems::new();
+        let params = items.corrective_params();
         let prompt = build_learning_prompt(&params);
         assert!(prompt.contains("LATEST USER MESSAGE"));
         assert!(prompt.contains("¿Cómo estás?"));
@@ -679,7 +697,7 @@ mod tests {
     fn test_calculate_learning_limits_empty_under_5() {
         let params = LearningAgentParams {
             user_message: "test",
-            assistant_response: "test",
+            target: LearningTarget::CurrentAssistant("test"),
             dialect: Dialect::SpanishMexican,
             formality: Formality::Informal,
             teaching_mode: TeachingMode::Explanatory,
@@ -700,7 +718,7 @@ mod tests {
         let explained = vec![Explained::new("test".to_string(), "test".to_string())];
         let params = LearningAgentParams {
             user_message: "test",
-            assistant_response: "test",
+            target: LearningTarget::CurrentAssistant("test"),
             dialect: Dialect::SpanishMexican,
             formality: Formality::Informal,
             teaching_mode: TeachingMode::Explanatory,
@@ -719,7 +737,7 @@ mod tests {
     fn test_should_skip_learning_call_under_10() {
         let params = LearningAgentParams {
             user_message: "test",
-            assistant_response: "test",
+            target: LearningTarget::LearnerMessage,
             dialect: Dialect::SpanishMexican,
             formality: Formality::Informal,
             teaching_mode: TeachingMode::Corrective,
@@ -740,7 +758,7 @@ mod tests {
         }
         let params = LearningAgentParams {
             user_message: "test",
-            assistant_response: "test",
+            target: LearningTarget::LearnerMessage,
             dialect: Dialect::SpanishMexican,
             formality: Formality::Informal,
             teaching_mode: TeachingMode::Corrective,
@@ -751,5 +769,74 @@ mod tests {
             language_option: &None,
         };
         assert!(should_skip_learning_call(&params));
+    }
+
+    fn target_params(
+        teaching_mode: TeachingMode,
+        target: LearningTarget<'_>,
+    ) -> LearningAgentParams<'_> {
+        LearningAgentParams {
+            user_message: "¿Cómo estás?",
+            target,
+            dialect: Dialect::SpanishMexican,
+            formality: Formality::Informal,
+            teaching_mode,
+            past_mistakes: &[],
+            past_explained: &[],
+            past_translated: &[],
+            past_exploratory: &[],
+            language_option: &None,
+        }
+    }
+
+    #[test]
+    fn test_check_learning_target_accepts_each_mode_input() {
+        use LearningTarget::*;
+        for (mode, target) in [
+            (TeachingMode::Corrective, LearnerMessage),
+            (TeachingMode::ErrorFinding, PreviousAssistant("antes")),
+            (TeachingMode::Explanatory, CurrentAssistant("ahora")),
+            (TeachingMode::StoryTeller, CurrentAssistant("ahora")),
+        ] {
+            assert!(check_learning_target(&target_params(mode, target)).is_ok());
+        }
+    }
+
+    #[test]
+    fn test_check_learning_target_rejects_mismatched_input() {
+        use LearningTarget::*;
+        for (mode, target) in [
+            (TeachingMode::Corrective, CurrentAssistant("ahora")),
+            (TeachingMode::ErrorFinding, LearnerMessage),
+            (TeachingMode::Explanatory, PreviousAssistant("antes")),
+            (TeachingMode::StoryTeller, LearnerMessage),
+        ] {
+            assert!(check_learning_target(&target_params(mode, target)).is_err());
+        }
+    }
+
+    #[test]
+    fn test_build_learning_prompt_uses_current_assistant_text() {
+        let params = target_params(
+            TeachingMode::Explanatory,
+            LearningTarget::CurrentAssistant("Todo bien"),
+        );
+        assert_eq!(
+            build_learning_prompt(&params),
+            "ASSISTANT RESPONSE:\nTodo bien\n\nPREVIOUS LEARNING ITEMS:\nNo previous learning items recorded.\n"
+        );
+    }
+
+    #[test]
+    fn test_build_error_finding_prompt_uses_previous_assistant_text() {
+        let params = target_params(
+            TeachingMode::ErrorFinding,
+            LearningTarget::PreviousAssistant("Esta bien"),
+        );
+        assert!(
+            build_error_finding_prompt(&params, "Esta bien").starts_with(
+                "PREVIOUS ASSISTANT MESSAGE:\nEsta bien\n\nLATEST USER MESSAGE:\n¿Cómo estás?\n\n"
+            )
+        );
     }
 }

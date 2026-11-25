@@ -19,8 +19,9 @@ use dialect_coach_backend::{
     rag_config::RAGConfig,
 };
 use dialect_coach_shared::{
-    Dialect, Formality, GenerateActivityRequest, Mistake, MistakeCategory, PlanRequest, PlanSource,
-    TeachingMode, UserGender, UserState, config::LlmConfig, dialect_features,
+    AgentResponse, AgentUsage, Dialect, Formality, GenerateActivityRequest, Mistake,
+    MistakeCategory, PlanRequest, PlanSource, TeachingMode, UserGender, UserState,
+    config::LlmConfig, dialect_features,
 };
 use prost::Message;
 use qdrant_client::qdrant::{
@@ -206,42 +207,69 @@ fn messages(body: &Value) -> Vec<(&str, &str)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_retrieval_and_json_feature_routes() {
     let state = Arc::new(Requests::default());
-    let url = llm_fixture(state.clone()).await;
-    let qdrant_url = serve(
+    let (mut service, embeddings, url) = local_service(&state).await;
+    let (history, rag) = (corpus_history(), RAGConfig::default_config());
+    let params = corpus_params(&history, &rag);
+    assert!(params.dialect.has_corpus);
+    let (mistake, input) = (scored_mistake(&state), INPUT.to_string());
+    let (reply, response_usage, _) = service.generate_response(&params).await;
+    assert_local_reply(reply.unwrap(), &response_usage);
+    assert_analysis_scores(&service, &input, &mistake).await;
+    let local = std::mem::take(&mut *state.llm.lock().unwrap());
+    assert_local_requests(&state, &embeddings, &local, &mistake);
+    use_hosted_agents(&mut service, &url);
+    let hosted_reply = service.generate_response(&params).await.0.unwrap();
+    assert_eq!(hosted_reply.response, REPLY);
+    assert_analysis_scores(&service, &input, &mistake).await;
+    assert_hosted_matches_local(&local, &state.llm.lock().unwrap());
+}
+
+async fn health() -> Response {
+    grpc(HealthCheckReply {
+        title: "fixture".into(),
+        version: "1.19.0".into(),
+        commit: None,
+    })
+}
+
+async fn qdrant_fixture(state: &Arc<Requests>) -> String {
+    serve(
         Router::new()
-            .route(
-                "/qdrant.Qdrant/HealthCheck",
-                post(|| async {
-                    grpc(HealthCheckReply {
-                        title: "fixture".into(),
-                        version: "1.19.0".into(),
-                        commit: None,
-                    })
-                }),
-            )
+            .route("/qdrant.Qdrant/HealthCheck", post(health))
             .route("/qdrant.Points/Query", post(query_corpus))
             .with_state(state.clone()),
     )
-    .await;
-    let embeddings = Arc::new(RecordingEmbedder::default());
+    .await
+}
+
+/// A locally routed service, its recording embedder, and the LLM fixture URL.
+async fn local_service(state: &Arc<Requests>) -> (AgentService, Arc<RecordingEmbedder>, String) {
+    let url = llm_fixture(state.clone()).await;
+    let qdrant_url = qdrant_fixture(state).await;
     let qdrant = Arc::new(QdrantService::new(&qdrant_url, "").await.unwrap());
-    let mut service =
-        AgentService::from_config(&config(&url, "ollama"), qdrant, embeddings.clone()).unwrap();
-    let dialect = dialect_features(CORPUS_DIALECT);
-    assert!(dialect.has_corpus);
-    let history = [
+    let embeddings = Arc::new(RecordingEmbedder::default());
+    let local = config(&url, "ollama");
+    let service = AgentService::from_config(&local, qdrant, embeddings.clone()).unwrap();
+    (service, embeddings, url)
+}
+
+fn corpus_history() -> [RigMessage; 2] {
+    [
         RigMessage::user("Hola"),
         RigMessage::assistant("¿Qué necesitas?"),
-    ];
-    let params = GenerateResponseParams {
+    ]
+}
+
+fn corpus_params<'a>(history: &'a [RigMessage], rag: &'a RAGConfig) -> GenerateResponseParams<'a> {
+    GenerateResponseParams {
         activity: None,
         user_message: INPUT,
-        dialect,
+        dialect: dialect_features(CORPUS_DIALECT),
         formality: Formality::Informal,
         teaching_mode: TeachingMode::Corrective,
-        conversation_history: &history,
+        conversation_history: history,
         learning_goals: &[],
-        rag_config: &RAGConfig::default_config(),
+        rag_config: rag,
         past_mistakes: &[],
         past_explained: &[],
         past_translated: &[],
@@ -250,88 +278,103 @@ async fn configured_retrieval_and_json_feature_routes() {
         language_option: &None,
         active_plan: None,
         language_level: Default::default(),
+    }
+}
+
+/// The learner's existing mistake, registered as the one the analysis fixture scores.
+fn scored_mistake(state: &Requests) -> Mistake {
+    let category = MistakeCategory::GrammarError {
+        context: "feminine noun".into(),
     };
-    let mistake = Mistake::new(
-        "un bicicleta".into(),
-        "una bicicleta".into(),
-        MistakeCategory::GrammarError {
-            context: "feminine noun".into(),
-        },
-    );
+    let mistake = Mistake::new("un bicicleta".into(), "una bicicleta".into(), category);
     *state.score_id.lock().unwrap() = Some(mistake.id);
-    let analysis_input = INPUT.to_string();
-    let analyze = || AnalysisRequestParams {
+    mistake
+}
+
+fn analysis_params<'a>(input: &'a String, mistake: &'a Mistake) -> AnalysisRequestParams<'a> {
+    AnalysisRequestParams {
         allowed: true,
         activity: None,
         dialect: CORPUS_DIALECT,
-        msg: &analysis_input,
-        mistakes: std::slice::from_ref(&mistake),
+        msg: input,
+        mistakes: std::slice::from_ref(mistake),
         explained: &[],
         translated: &[],
         exploratory: &[],
         language_option: &None,
-    };
+    }
+}
 
-    let (reply, response_usage, _) = service.generate_response(&params).await;
-    let reply = reply.unwrap();
+async fn assert_analysis_scores(service: &AgentService, input: &String, mistake: &Mistake) {
+    let (analysis, _) = service
+        .generate_analysis(analysis_params(input, mistake))
+        .await;
+    assert_eq!(analysis.unwrap().mistake_scores[&mistake.id].score, 1);
+}
+
+fn assert_local_reply(reply: AgentResponse, response_usage: &[AgentUsage]) {
     assert_eq!(reply.response, REPLY);
     assert_eq!(reply.mistakes.unwrap()[0].0.correction, "una bicicleta");
     assert_eq!(reply.translated.unwrap()[0].0.translated_to, "bicycle");
-    assert_eq!(
-        reply.pronunciation_text.as_deref(),
-        Some("está a la vuelta")
-    );
-    assert_eq!(
-        response_usage.len(),
-        2,
-        "malformed response must use the repair path"
-    );
-    let (analysis, _) = service.generate_analysis(analyze()).await;
-    assert_eq!(analysis.unwrap().mistake_scores[&mistake.id].score, 1);
-    let local = std::mem::take(&mut *state.llm.lock().unwrap());
+    let pronunciation = reply.pronunciation_text.unwrap();
+    assert_eq!(pronunciation, "está a la vuelta");
+    let repaired = response_usage.len() == 2;
+    assert!(repaired, "malformed response must use the repair path");
+}
+
+fn assert_local_requests(
+    state: &Requests,
+    embeddings: &RecordingEmbedder,
+    local: &[Value],
+    mistake: &Mistake,
+) {
     assert_eq!(embeddings.0.lock().unwrap()[2], ["alfa", "zeta"]);
-    let searched = state
-        .qdrant
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|request| {
-            if request.using.as_deref() != Some("keyword") {
-                return None;
-            }
-            let query::Variant::Nearest(vector) =
-                request.query.as_ref().unwrap().variant.as_ref().unwrap()
-            else {
-                panic!("Expected a nearest-neighbor query");
-            };
-            let vector_input::Variant::Dense(vector) = vector.variant.as_ref().unwrap() else {
-                panic!("Expected dense embeddings");
-            };
-            Some(vector.data.clone())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(searched, [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
+    assert_keyword_searches(state);
+    assert_keyword_request(local);
+    assert_json_formats(local, mistake);
+    assert_reply_was_repaired(local);
+}
+
+fn keyword_vector(request: &QueryPoints) -> Option<Vec<f32>> {
+    if request.using.as_deref() != Some("keyword") {
+        return None;
+    }
+    let query::Variant::Nearest(vector) = request.query.as_ref().unwrap().variant.as_ref().unwrap()
+    else {
+        panic!("Expected a nearest-neighbor query");
+    };
+    let vector_input::Variant::Dense(vector) = vector.variant.as_ref().unwrap() else {
+        panic!("Expected dense embeddings");
+    };
+    Some(vector.data.clone())
+}
+
+fn assert_keyword_searches(state: &Requests) {
+    // Primary and secondary keyword searches overlap, so arrival order varies.
+    let requests = state.qdrant.lock().unwrap();
+    let mut searched: Vec<_> = requests.iter().filter_map(keyword_vector).collect();
+    searched.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(searched, [[0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [1.0, 0.0]]);
+}
+
+fn assert_keyword_request(local: &[Value]) {
     let keywords = local
         .iter()
         .find(|body| body["model"] == "keywords")
         .unwrap();
-    assert_eq!(keywords["format"]["required"], json!(["keywords"]));
-    assert_eq!(
-        keywords["format"]["properties"]["keywords"]["items"]["type"],
-        "string"
-    );
-    assert!(
-        keywords
-            .get("tools")
-            .is_none_or(|tools| tools == &json!([]))
-    );
+    let format = &keywords["format"];
+    assert_eq!(format["required"], json!(["keywords"]));
+    assert_eq!(format["properties"]["keywords"]["items"]["type"], "string");
+    let tools = keywords.get("tools");
+    assert!(tools.is_none_or(|tools| tools == &json!([])));
     assert!(messages(keywords)[0].1.contains(INPUT));
+}
+
+fn assert_json_formats(local: &[Value], mistake: &Mistake) {
     for request in local.iter().filter(|body| body["model"] == "response") {
-        assert_eq!(request["format"]["required"], json!(["response"]));
-        assert_eq!(
-            request["format"]["properties"]["response"]["type"],
-            "string"
-        );
+        let format = &request["format"];
+        assert_eq!(format["required"], json!(["response"]));
+        assert_eq!(format["properties"]["response"]["type"], "string");
     }
     let analysis = local
         .iter()
@@ -340,82 +383,81 @@ async fn configured_retrieval_and_json_feature_routes() {
     let scores = &analysis["format"]["properties"]["scores"];
     assert_eq!(scores["required"], json!([mistake.id]));
     assert_eq!(scores["additionalProperties"], false);
+}
 
-    let hosted = config(&url, "anthropic");
+fn assert_reply_was_repaired(local: &[Value]) {
+    let mut replies = local.iter().filter(|body| body["model"] == "response");
+    let repair = replies.nth(1).unwrap().to_string();
+    assert!(repair.contains("PREVIOUS OUTPUT FAILED"));
+}
+
+fn use_hosted_agents(service: &mut AgentService, url: &str) {
+    let hosted = config(url, "anthropic");
     let anthropic = |name| {
-        CompletionAgentFactory::build(&hosted.resolve_channel(name).unwrap(), Some("fixture"))
-            .unwrap()
+        let channel = hosted.resolve_channel(name).unwrap();
+        CompletionAgentFactory::build(&channel, Some("fixture")).unwrap()
     };
     service.response_agent = anthropic("response");
     service.learning_agent = anthropic("learning");
     service.pronunciation_agent = anthropic("pronunciation");
     service.analysis_agent = anthropic("analysis");
-    assert_eq!(
-        service.generate_response(&params).await.0.unwrap().response,
-        REPLY
-    );
-    assert_eq!(
-        service
-            .generate_analysis(analyze())
-            .await
-            .0
-            .unwrap()
-            .mistake_scores[&mistake.id]
-            .score,
-        1
-    );
-    let hosted = state.llm.lock().unwrap();
-    // Before routing moved into the integration, Anthropic inserted the assistant
-    // prefill after the feature's history, immediately before its final user prompt.
+}
+
+fn hosted_system(body: &Value) -> String {
+    let system = &body["system"];
+    let text = system.as_str().or_else(|| system[0]["text"].as_str());
+    text.unwrap().to_string()
+}
+
+fn sorted_requests<'a>(
+    bodies: &'a [Value],
+    model: &str,
+    key: impl Fn(&Value) -> String,
+) -> Vec<&'a Value> {
+    let mut requests: Vec<_> = bodies
+        .iter()
+        .filter(|body| body["model"] == model)
+        .collect();
+    requests.sort_by_key(|body| key(body));
+    requests
+}
+
+/// Before routing moved into the integration, Anthropic inserted the assistant prefill
+/// after the feature's history, immediately before its final user prompt. Learning and
+/// translation share a channel and start together, so requests pair by system text.
+fn assert_hosted_matches_local(local: &[Value], hosted: &[Value]) {
     for model in ["response", "learning", "pronunciation", "analysis"] {
-        let local_requests = local
-            .iter()
-            .filter(|body| body["model"] == model)
-            .collect::<Vec<_>>();
-        let hosted_requests = hosted
-            .iter()
-            .filter(|body| body["model"] == model)
-            .collect::<Vec<_>>();
+        let local_requests = sorted_requests(local, model, |body| messages(body)[0].1.into());
+        let hosted_requests = sorted_requests(hosted, model, hosted_system);
         assert_eq!(local_requests.len(), hosted_requests.len());
         for (local, hosted) in local_requests.into_iter().zip(hosted_requests) {
-            let mut local = messages(local);
-            let hosted_messages = messages(hosted);
-            let ("system", preamble) = local.remove(0) else {
-                panic!("Missing system instruction");
-            };
-            let system = &hosted["system"];
-            assert_eq!(
-                system.as_str().or_else(|| system[0]["text"].as_str()),
-                Some(preamble)
-            );
-            if model == "response" {
-                assert_eq!(local.len(), 4);
-                assert!(local[0].1.contains(CORPUS_EXAMPLE));
-                assert_eq!(
-                    local[1..],
-                    [
-                        ("user", "Hola"),
-                        ("assistant", "¿Qué necesitas?"),
-                        ("user", INPUT)
-                    ]
-                );
-            } else {
-                assert_eq!(local.len(), 1);
-                assert_eq!(local[0].0, "user");
-            }
-            local.insert(local.len() - 1, ("assistant", "{"));
-            assert_eq!(hosted_messages, local, "{model} message order");
+            assert_hosted_prefill(model, local, hosted);
         }
     }
-    assert!(
-        local
-            .iter()
-            .filter(|body| body["model"] == "response")
-            .nth(1)
-            .unwrap()
-            .to_string()
-            .contains("PREVIOUS OUTPUT FAILED")
-    );
+}
+
+fn assert_hosted_prefill(model: &str, local: &Value, hosted: &Value) {
+    let mut local_messages = messages(local);
+    let ("system", preamble) = local_messages.remove(0) else {
+        panic!("Missing system instruction");
+    };
+    assert_eq!(hosted_system(hosted), preamble);
+    assert_local_shape(model, &local_messages);
+    local_messages.insert(local_messages.len() - 1, ("assistant", "{"));
+    assert_eq!(messages(hosted), local_messages, "{model} message order");
+}
+
+fn assert_local_shape(model: &str, local: &[(&str, &str)]) {
+    if model != "response" {
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].0, "user");
+        return;
+    }
+    assert_eq!(local.len(), 4);
+    assert!(local[0].1.contains(CORPUS_EXAMPLE));
+    let history = [("user", "Hola"), ("assistant", "¿Qué necesitas?")];
+    assert_eq!(local[1..3], history);
+    assert_eq!(local[3], ("user", INPUT));
 }
 
 fn scanned_source() -> PlanSource {
@@ -570,58 +612,68 @@ async fn ocr_client_uses_the_configured_channel_timeout() {
 }
 
 async fn check_ocr_timeout(configured_seconds: Option<u64>) {
+    let (url, notification) = silent_ocr_server().await;
+    let channel = ocr_config(&url, configured_seconds)
+        .resolve_channel("ocr")
+        .unwrap();
+    let agent = CompletionAgentFactory::build_ocr(&channel, None).unwrap();
+    let deadline = Duration::from_secs(configured_seconds.unwrap_or(60));
+    let started = tokio::time::Instant::now();
+    let transcribe = async move { OcrService::transcribe_images(&[vec![1]], agent.as_ref()).await };
+    let transcription = tokio::spawn(transcribe);
+    notification.await.unwrap();
+    // Pause only once the request is in flight: a paused, I/O-waiting runtime
+    // auto-advances to the client's timeout before the connection completes.
+    tokio::time::pause();
+    assert_times_out_at(started, deadline, transcription).await;
+}
+
+/// An OCR endpoint that signals when a request arrives and never answers it.
+async fn silent_ocr_server() -> (String, tokio::sync::oneshot::Receiver<()>) {
     let (received, notification) = tokio::sync::oneshot::channel();
     let received = Arc::new(Mutex::new(Some(received)));
-    let url = serve(Router::new().route(
-        "/api/chat",
-        post(move || {
-            let received = received.clone();
-            async move {
-                received.lock().unwrap().take().unwrap().send(()).unwrap();
-                std::future::pending::<()>().await;
-            }
-        }),
-    ))
-    .await;
-    let model_config = match configured_seconds {
-        Some(seconds) => serde_yaml::from_str(&format!(
-            "
+    let answer = move || {
+        let received = received.clone();
+        async move {
+            received.lock().unwrap().take().unwrap().send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
+    };
+    let url = serve(Router::new().route("/api/chat", post(answer))).await;
+    (url, notification)
+}
+
+fn ocr_config(url: &str, configured_seconds: Option<u64>) -> LlmConfig {
+    let Some(seconds) = configured_seconds else {
+        return config(url, "ollama");
+    };
+    serde_yaml::from_str(&format!(
+        "
 default_provider: fixture
 providers:
   fixture: {{ driver: ollama, base_url: {url}, model: vision }}
 channels:
   ocr: {{ request_timeout_seconds: {seconds} }}
 "
-        ))
-        .unwrap(),
-        None => config(&url, "ollama"),
-    };
-    let channel = model_config.resolve_channel("ocr").unwrap();
-    let agent = CompletionAgentFactory::build_ocr(&channel, None).unwrap();
-    let deadline = Duration::from_secs(configured_seconds.unwrap_or(60));
-    tokio::time::pause();
-    let started = tokio::time::Instant::now();
-    let transcription =
-        tokio::spawn(
-            async move { OcrService::transcribe_images(&[vec![1]], agent.as_ref()).await },
-        );
-    notification.await.unwrap();
+    ))
+    .unwrap()
+}
+
+async fn assert_times_out_at(
+    started: tokio::time::Instant,
+    deadline: Duration,
+    transcription: tokio::task::JoinHandle<anyhow::Result<String>>,
+) {
     tokio::time::sleep_until(started + deadline - Duration::from_secs(1)).await;
     assert!(!transcription.is_finished());
-    let error = tokio::time::timeout_at(
-        started + deadline + Duration::from_millis(50),
-        transcription,
-    )
-    .await
-    .expect("the OCR client should time out at the channel deadline")
-    .unwrap()
-    .unwrap_err();
+    let limit = started + deadline + Duration::from_millis(50);
+    let finished = tokio::time::timeout_at(limit, transcription).await;
+    let finished = finished.expect("the OCR client should time out at the channel deadline");
+    let error = finished.unwrap().unwrap_err();
     assert!(started.elapsed() >= deadline);
     let diagnostic = format!("{error:#}");
-    assert!(
-        diagnostic.to_lowercase().contains("timed out"),
-        "{diagnostic}"
-    );
+    let timed_out = diagnostic.to_lowercase().contains("timed out");
+    assert!(timed_out, "{diagnostic}");
 }
 
 #[tokio::test]

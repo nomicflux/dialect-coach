@@ -445,7 +445,9 @@ mod tests {
         where
             U: From<Bytes> + Send + 'static,
         {
-            async { panic!("Unexpected multipart request") }
+            futures_util::future::lazy(|_| -> http_client::Result<Response<LazyBody<U>>> {
+                panic!("Unexpected multipart request")
+            })
         }
 
         async fn send_streaming<T>(&self, _: Request<T>) -> http_client::Result<StreamingResponse>

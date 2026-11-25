@@ -6,7 +6,7 @@ use crate::agent_service::translation::{
     TranslationAgent, TranslationAgentOutput, TranslationAgentParams,
 };
 use anyhow::{Context, Result};
-use dialect_coach_shared::{AgentUsage, PastLearningItems};
+use dialect_coach_shared::{AgentResponse, AgentUsage, PastLearningItems};
 use rig::completion::Message as RigMessage;
 
 use dialect_coach_shared::DialectDocument;
@@ -19,12 +19,69 @@ use super::parsing::{
 };
 use super::system_content::build_system_content;
 
-use crate::agent_service::learning::{LearningAgent, LearningAgentOutput, LearningAgentParams};
+use crate::agent_service::learning::{
+    LearningAgent, LearningAgentOutput, LearningAgentParams, LearningTarget,
+};
 use crate::agent_service::provider::{CompletionFormat, CompletionRequest};
 use crate::agent_service::retry::{
-    RetryContext, build_retry_response_preamble, retry_completion_call,
+    RetryContext, RetryPromptParams, build_retry_response_preamble, retry_completion_call,
 };
 use crate::agent_service::util::{GenerationConfig, contains_illegal_characters};
+
+/// A stage's outcome together with the usage its requests returned.
+type Stage<T> = (Result<T>, Vec<AgentUsage>);
+
+/// The turn result, its reply usage, and its learning/translation/pronunciation usage.
+type TurnOutcome = (Result<AgentResponse>, Vec<AgentUsage>, Vec<AgentUsage>);
+
+/// When this turn's learning request can start.
+#[derive(Debug, PartialEq)]
+enum LearningSchedule<'a> {
+    Skip,
+    Independent(LearningTarget<'a>),
+    AfterReply,
+}
+
+impl<'a> LearningSchedule<'a> {
+    fn independent_target(&self) -> Option<LearningTarget<'a>> {
+        match self {
+            Self::Independent(target) => Some(*target),
+            Self::Skip | Self::AfterReply => None,
+        }
+    }
+
+    /// Picks the learning result this schedule produced.
+    fn applicable<T>(&self, early: T, late: T) -> T {
+        match self {
+            Self::AfterReply => late,
+            Self::Skip | Self::Independent(_) => early,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct TurnSchedule<'a> {
+    learning: LearningSchedule<'a>,
+    attach_items: bool,
+    translate: bool,
+}
+
+/// The accepted reply, then the reply-dependent learning and pronunciation stages.
+struct ReplyBranch(
+    Stage<AgentResponse>,
+    Stage<LearningAgentOutput>,
+    Stage<PronunciationAgentOutput>,
+);
+
+impl ReplyBranch {
+    fn without_follow_up(reply: Stage<AgentResponse>) -> Self {
+        Self(
+            reply,
+            (Ok(LearningAgentOutput::empty()), Vec::new()),
+            (Ok(PronunciationAgentOutput::empty()), Vec::new()),
+        )
+    }
+}
 
 impl ResponseContext {
     async fn generate_pronunciation_content(
@@ -41,62 +98,16 @@ impl ResponseContext {
         agent.generate_pronunciation(&pron_params).await
     }
 
-    pub(super) async fn attach_learning_items(
-        &self,
-        params: &GenerateResponseParams<'_>,
-        parsed_response: dialect_coach_shared::AgentResponse,
-    ) -> Result<(dialect_coach_shared::AgentResponse, Vec<AgentUsage>)> {
-        let assistant_response = match Self::get_learning_analysis_target(params, &parsed_response)
-        {
-            Some(response) => response,
-            None => return Ok((parsed_response, Vec::new())),
-        };
-
-        // Generate learning items
-        let (learning_result, learning_usage) = self
-            .generate_learning_content(params, &assistant_response)
-            .await;
-
-        // Generate translations
-        let (translation_result, translation_usage) =
-            self.generate_translation_content(params).await;
-
-        // Merge results
-        let mut all_usage = learning_usage;
-        all_usage.extend(translation_usage);
-
-        match (learning_result, translation_result) {
-            (Ok(learning_output), Ok(translation_output)) => {
-                let merged = merge_learning_outputs(learning_output, translation_output);
-                Ok((apply_learning_output(parsed_response, merged), all_usage))
-            }
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
-    }
-
-    fn get_learning_analysis_target(
-        params: &GenerateResponseParams<'_>,
-        parsed_response: &dialect_coach_shared::AgentResponse,
-    ) -> Option<String> {
-        if params.teaching_mode == TeachingMode::ErrorFinding {
-            params
-                .conversation_history
-                .iter()
-                .rev()
-                .find(|m| matches!(m, RigMessage::Assistant { .. }))
-                .map(crate::agent_service::util::get_message_text)
-        } else {
-            Some(parsed_response.response.clone())
-        }
-    }
-
     async fn generate_learning_content(
         &self,
         params: &GenerateResponseParams<'_>,
-        assistant_response: &str,
+        target: Option<LearningTarget<'_>>,
     ) -> (Result<LearningAgentOutput>, Vec<AgentUsage>) {
+        let Some(target) = target else {
+            return (Ok(LearningAgentOutput::empty()), Vec::new());
+        };
         let learning_agent = LearningAgent::new(self.learning_agent.clone());
-        let learning_params = build_learning_params(params, assistant_response);
+        let learning_params = build_learning_params(params, target);
         learning_agent
             .generate_learning_items(&learning_params)
             .await
@@ -105,21 +116,14 @@ impl ResponseContext {
     async fn generate_translation_content(
         &self,
         params: &GenerateResponseParams<'_>,
+        translate: bool,
     ) -> (Result<TranslationAgentOutput>, Vec<AgentUsage>) {
-        if params.teaching_mode == TeachingMode::Debug {
+        if !translate {
             return (Ok(TranslationAgentOutput::empty()), Vec::new());
         }
-
         let translation_agent = TranslationAgent::new(self.learning_agent.clone());
-        let translation_params = TranslationAgentParams {
-            user_message: params.user_message,
-            dialect: params.dialect.dialect,
-            formality: params.formality,
-            past_translated: params.past_translated,
-            language_option: params.language_option,
-        };
         translation_agent
-            .generate_translations(&translation_params)
+            .generate_translations(&build_translation_params(params))
             .await
     }
 
@@ -128,120 +132,100 @@ impl ResponseContext {
         response: String,
         usage: Vec<AgentUsage>,
         params: &GenerateResponseParams<'_>,
-        system_content: &str,
-        history_with_examples: Vec<RigMessage>,
-        skip_learning: bool,
-    ) -> (
-        Result<dialect_coach_shared::AgentResponse, anyhow::Error>,
-        Vec<AgentUsage>,
-        Vec<AgentUsage>,
-    ) {
-        match self
-            .handle_response_parsing(
-                response,
-                usage.clone(),
-                params,
-                system_content,
-                history_with_examples,
-                skip_learning,
-            )
-            .await
-        {
-            Ok((agent_response, response_usage, learning_usage)) => {
-                (Ok(agent_response), response_usage, learning_usage)
-            }
-            Err(e) => {
-                log_processing_error(&e);
-                (Err(e), usage, Vec::new())
-            }
-        }
+        request: &CompletionRequest<'_>,
+    ) -> Stage<AgentResponse> {
+        let parsed = self
+            .handle_response_parsing(response, params, request)
+            .await;
+        accepted_reply(parsed, usage)
     }
 
     async fn handle_response_parsing(
         &self,
         response: String,
-        initial_usage: Vec<AgentUsage>,
         params: &GenerateResponseParams<'_>,
-        system_content: &str,
-        history_with_examples: Vec<RigMessage>,
-        skip_learning: bool,
-    ) -> Result<(
-        dialect_coach_shared::AgentResponse,
-        Vec<AgentUsage>,
-        Vec<AgentUsage>,
-    )> {
-        tracing::debug!(
-            dialect = %params.dialect.dialect.name(),
-            "Raw provider response: {}",
-            response
-        );
+        request: &CompletionRequest<'_>,
+    ) -> Result<(AgentResponse, Vec<AgentUsage>)> {
+        log_raw_response(params, &response);
         match try_parse_response(&response, params.dialect.dialect) {
-            Ok(parsed_response) => {
-                handle_parse_success(self, parsed_response, initial_usage, params, skip_learning)
+            Ok(parsed) => handle_parse_success(params, parsed).map(|reply| (reply, Vec::new())),
+            Err(e) => {
+                self.handle_parse_failure_with_retry(params, request, &e.to_string())
                     .await
             }
-            Err(e) => {
-                let initial_error = format!("{}", e);
-                handle_parse_failure_with_retry(RetryHandlingParams {
-                    ctx: self,
-                    initial_usage,
-                    params,
-                    system_content,
-                    history_with_examples,
-                    skip_learning,
-                    initial_error: &initial_error,
-                })
-                .await
-            }
         }
+    }
+
+    /// Repeats only the reply request, with the original request's settings and history.
+    async fn handle_parse_failure_with_retry(
+        &self,
+        params: &GenerateResponseParams<'_>,
+        request: &CompletionRequest<'_>,
+        initial_error: &str,
+    ) -> Result<(AgentResponse, Vec<AgentUsage>)> {
+        let agent = self.response_agent.clone();
+        RetryContext { agent }
+            .retry_with_error_feedback_tracked(
+                &reply_retry_prompt(request, initial_error),
+                request.history,
+                &reply_retry_config(request),
+                &|response: &str| try_parse_response(response, params.dialect.dialect),
+                &|parsed: &AgentResponse| log_response_success(params.dialect.dialect, parsed),
+            )
+            .await
     }
 
     pub async fn generate_response(
         &self,
         params: &GenerateResponseParams<'_>,
         skip_learning: bool,
-    ) -> (
-        Result<dialect_coach_shared::AgentResponse, anyhow::Error>,
-        Vec<AgentUsage>,
-        Vec<AgentUsage>,
-    ) {
+    ) -> TurnOutcome {
         if let Err(e) = validate_user_message(params.user_message, params.dialect.dialect) {
             return (Err(e), Vec::new(), Vec::new());
         }
+        let previous = previous_assistant_message(params.conversation_history);
+        let schedule = turn_schedule(params.teaching_mode, skip_learning, previous.as_deref());
+        let (reply, early_learning, translation) = tokio::join!(
+            self.generate_reply_branch(params, &schedule.learning),
+            self.generate_learning_content(params, schedule.learning.independent_target()),
+            self.generate_translation_content(params, schedule.translate),
+        );
+        assemble_turn(&schedule, reply, early_learning, translation)
+    }
 
+    async fn generate_reply_branch(
+        &self,
+        params: &GenerateResponseParams<'_>,
+        learning: &LearningSchedule<'_>,
+    ) -> ReplyBranch {
+        let reply = self.generate_reply(params).await;
+        let text = match &reply.0 {
+            Ok(response) => response.response.clone(),
+            Err(_) => return ReplyBranch::without_follow_up(reply),
+        };
+        let target = (*learning == LearningSchedule::AfterReply)
+            .then_some(LearningTarget::CurrentAssistant(&text));
+        let (learning, pronunciation) = tokio::join!(
+            self.generate_learning_content(params, target),
+            self.generate_pronunciation_content(params, &text),
+        );
+        ReplyBranch(reply, learning, pronunciation)
+    }
+
+    async fn generate_reply(&self, params: &GenerateResponseParams<'_>) -> Stage<AgentResponse> {
         let (system_content, history_with_examples, _primary_examples, _secondary_examples) =
             match prepare_generation_context(self, params).await {
                 Ok(context) => context,
-                Err(e) => return (Err(e), Vec::new(), Vec::new()),
+                Err(e) => return (Err(e), Vec::new()),
             };
-
         let request = build_completion_request(params, &system_content, &history_with_examples);
         let (result, usage) = execute_provider_completion(self, &request).await;
-
         match result {
             Ok(response) => {
-                self.handle_successful_completion(
-                    response,
-                    usage,
-                    params,
-                    &system_content,
-                    history_with_examples.to_vec(),
-                    skip_learning,
-                )
-                .await
+                self.handle_successful_completion(response, usage, params, &request)
+                    .await
             }
-            Err(e) => {
-                log_provider_error(self, &e);
-                (
-                    Err(e.context(format!(
-                        "Failed to get completion from provider {} model {}",
-                        self.response_agent.provider(),
-                        self.response_agent.model()
-                    ))),
-                    usage,
-                    Vec::new(),
-                )
-            }
+            Err(e) => (Err(provider_failure(self, e)), usage),
         }
     }
 
@@ -263,13 +247,92 @@ impl ResponseContext {
     }
 }
 
+fn previous_assistant_message(conversation_history: &[RigMessage]) -> Option<String> {
+    conversation_history
+        .iter()
+        .rev()
+        .find(|m| matches!(m, RigMessage::Assistant { .. }))
+        .map(crate::agent_service::util::get_message_text)
+}
+
+fn turn_schedule(
+    mode: TeachingMode,
+    skip_learning: bool,
+    previous: Option<&str>,
+) -> TurnSchedule<'_> {
+    let attach_items = !skip_learning && (mode != TeachingMode::ErrorFinding || previous.is_some());
+    TurnSchedule {
+        learning: if attach_items {
+            learning_schedule(mode, previous)
+        } else {
+            LearningSchedule::Skip
+        },
+        attach_items,
+        translate: attach_items && mode != TeachingMode::Debug,
+    }
+}
+
+fn learning_schedule(mode: TeachingMode, previous: Option<&str>) -> LearningSchedule<'_> {
+    match (mode, previous) {
+        (TeachingMode::Corrective, _) => {
+            LearningSchedule::Independent(LearningTarget::LearnerMessage)
+        }
+        (TeachingMode::ErrorFinding, Some(previous)) => {
+            LearningSchedule::Independent(LearningTarget::PreviousAssistant(previous))
+        }
+        (TeachingMode::Explanatory | TeachingMode::StoryTeller, _) => LearningSchedule::AfterReply,
+        (TeachingMode::ErrorFinding | TeachingMode::Immersive | TeachingMode::Debug, _) => {
+            LearningSchedule::Skip
+        }
+    }
+}
+
+fn assemble_turn(
+    schedule: &TurnSchedule<'_>,
+    ReplyBranch(reply, late_learning, pronunciation): ReplyBranch,
+    early_learning: Stage<LearningAgentOutput>,
+    (translation, translation_usage): Stage<TranslationAgentOutput>,
+) -> TurnOutcome {
+    let (reply, response_usage) = reply;
+    let (pronunciation, pronunciation_usage) = pronunciation;
+    let (learning, learning_usage) = schedule.learning.applicable(early_learning, late_learning);
+    let usage = [learning_usage, translation_usage, pronunciation_usage].concat();
+    let items = schedule
+        .attach_items
+        .then(|| merge_learning_results(learning, translation));
+    let result = finish_turn(reply, items, pronunciation);
+    (result, response_usage, usage)
+}
+
+fn finish_turn(
+    reply: Result<AgentResponse>,
+    items: Option<Result<LearningAgentOutput>>,
+    pronunciation: Result<PronunciationAgentOutput>,
+) -> Result<AgentResponse> {
+    let mut response = reply?;
+    if let Some(items) = items {
+        let items =
+            items.inspect_err(|e| tracing::error!(error = %e, "Post-response agents failed"))?;
+        response = apply_learning_output(response, items);
+    }
+    apply_pronunciation_result(&mut response, pronunciation);
+    Ok(response)
+}
+
+fn merge_learning_results(
+    learning: Result<LearningAgentOutput>,
+    translation: Result<TranslationAgentOutput>,
+) -> Result<LearningAgentOutput> {
+    Ok(merge_learning_outputs(learning?, translation?))
+}
+
 fn build_learning_params<'a>(
     params: &'a GenerateResponseParams<'_>,
-    assistant_response: &'a str,
+    target: LearningTarget<'a>,
 ) -> LearningAgentParams<'a> {
     LearningAgentParams {
         user_message: params.user_message,
-        assistant_response,
+        target,
         dialect: params.dialect.dialect,
         formality: params.formality,
         teaching_mode: params.teaching_mode,
@@ -281,6 +344,39 @@ fn build_learning_params<'a>(
     }
 }
 
+fn build_translation_params<'a>(
+    params: &'a GenerateResponseParams<'_>,
+) -> TranslationAgentParams<'a> {
+    TranslationAgentParams {
+        user_message: params.user_message,
+        dialect: params.dialect.dialect,
+        formality: params.formality,
+        past_translated: params.past_translated,
+        language_option: params.language_option,
+    }
+}
+
+fn accepted_reply(
+    parsed: Result<(AgentResponse, Vec<AgentUsage>)>,
+    usage: Vec<AgentUsage>,
+) -> Stage<AgentResponse> {
+    match parsed {
+        Ok((reply, retry_usage)) => (Ok(reply), [usage, retry_usage].concat()),
+        Err(e) => {
+            log_processing_error(&e);
+            (Err(e), usage)
+        }
+    }
+}
+
+fn log_raw_response(params: &GenerateResponseParams<'_>, response: &str) {
+    tracing::debug!(
+        dialect = %params.dialect.dialect.name(),
+        "Raw provider response: {}",
+        response
+    );
+}
+
 fn log_processing_error(e: &anyhow::Error) {
     tracing::error!(
         error = %e,
@@ -288,17 +384,10 @@ fn log_processing_error(e: &anyhow::Error) {
     );
 }
 
-async fn handle_parse_success(
-    ctx: &ResponseContext,
-    parsed_response: dialect_coach_shared::AgentResponse,
-    initial_usage: Vec<AgentUsage>,
+fn handle_parse_success(
     params: &GenerateResponseParams<'_>,
-    skip_learning: bool,
-) -> Result<(
-    dialect_coach_shared::AgentResponse,
-    Vec<AgentUsage>,
-    Vec<AgentUsage>,
-)> {
+    parsed_response: AgentResponse,
+) -> Result<AgentResponse> {
     if contains_illegal_characters(&parsed_response.response) {
         tracing::error!(
             "Claude response contains illegal characters (null bytes or control chars)"
@@ -306,145 +395,28 @@ async fn handle_parse_success(
         return Err(anyhow::anyhow!("Response contains illegal characters"));
     }
     log_response_success(params.dialect.dialect, &parsed_response);
-    if skip_learning {
-        let (response, pron_usage) =
-            generate_and_apply_pronunciation(ctx, params, parsed_response).await;
-        Ok((response, initial_usage, pron_usage))
-    } else {
-        run_post_response_agents(ctx, params, parsed_response, initial_usage).await
-    }
+    Ok(parsed_response)
 }
 
-async fn run_post_response_agents(
-    ctx: &ResponseContext,
-    params: &GenerateResponseParams<'_>,
-    parsed_response: dialect_coach_shared::AgentResponse,
-    response_usage: Vec<AgentUsage>,
-) -> Result<(
-    dialect_coach_shared::AgentResponse,
-    Vec<AgentUsage>,
-    Vec<AgentUsage>,
-)> {
-    let response_text = parsed_response.response.clone();
-    let (learning_result, (pron_result, pron_usage)) = tokio::join!(
-        ctx.attach_learning_items(params, parsed_response),
-        ctx.generate_pronunciation_content(params, &response_text)
-    );
-    match learning_result {
-        Ok((mut response, learning_usage)) => {
-            apply_pronunciation_result(&mut response, pron_result);
-            let mut all_learning = learning_usage;
-            all_learning.extend(pron_usage);
-            Ok((response, response_usage, all_learning))
-        }
-        Err(e) => {
-            tracing::error!(
-                dialect = %params.dialect.dialect.name(),
-                error = %e, "Post-response agents failed"
-            );
-            Err(e)
-        }
-    }
-}
-struct RetryHandlingParams<'a> {
-    ctx: &'a ResponseContext,
-    initial_usage: Vec<AgentUsage>,
-    params: &'a GenerateResponseParams<'a>,
-    system_content: &'a str,
-    history_with_examples: Vec<RigMessage>,
-    skip_learning: bool,
+/// The retry prompt, built from the original reply request.
+fn reply_retry_prompt<'a>(
+    request: &CompletionRequest<'a>,
     initial_error: &'a str,
-}
-async fn handle_parse_failure_with_retry(
-    input: RetryHandlingParams<'_>,
-) -> Result<(
-    dialect_coach_shared::AgentResponse,
-    Vec<AgentUsage>,
-    Vec<AgentUsage>,
-)> {
-    let dialect = input.params.dialect.dialect;
-    let teaching_mode = input.params.teaching_mode;
-    let retry_ctx = RetryContext {
-        agent: input.ctx.response_agent.clone(),
-    };
-    let parse_fn = move |response: &str| -> Result<dialect_coach_shared::AgentResponse> {
-        try_parse_response(response, dialect)
-    };
-    let log_success = move |parsed: &dialect_coach_shared::AgentResponse| {
-        log_response_success(dialect, parsed);
-    };
-    let preamble_builder = move |preamble: &str, error: &str| -> String {
-        build_retry_response_preamble(preamble, error)
-    };
-    let max_tokens = tokens_per_mode(&teaching_mode);
-    let prompt_params = crate::agent_service::retry::RetryPromptParams {
-        format: response_format(),
-        original_preamble: input.system_content,
-        error_message: input.initial_error,
-        prompt: input.params.user_message,
-        preamble_builder: &preamble_builder,
-    };
-    let config = GenerationConfig {
-        max_tokens,
-        temperature: temperature_for_mode(&teaching_mode),
-    };
-    execute_retry_with_learning(
-        input.ctx,
-        retry_ctx,
-        prompt_params,
-        input.history_with_examples,
-        config,
-        parse_fn,
-        log_success,
-        input.initial_usage,
-        input.params,
-        input.skip_learning,
-    )
-    .await
+) -> RetryPromptParams<'a, impl Fn(&str, &str) -> String> {
+    RetryPromptParams {
+        format: request.format.clone(),
+        original_preamble: request.preamble,
+        error_message: initial_error,
+        prompt: request.prompt,
+        preamble_builder: &build_retry_response_preamble,
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_retry_with_learning<F>(
-    ctx: &ResponseContext,
-    retry_ctx: RetryContext,
-    prompt_params: crate::agent_service::retry::RetryPromptParams<'_, F>,
-    history_with_examples: Vec<RigMessage>,
-    config: GenerationConfig,
-    parse_fn: impl Fn(&str) -> Result<dialect_coach_shared::AgentResponse>,
-    log_success: impl Fn(&dialect_coach_shared::AgentResponse),
-    initial_usage: Vec<AgentUsage>,
-    params: &GenerateResponseParams<'_>,
-    skip_learning: bool,
-) -> Result<(
-    dialect_coach_shared::AgentResponse,
-    Vec<AgentUsage>,
-    Vec<AgentUsage>,
-)>
-where
-    F: Fn(&str, &str) -> String + Sync + Send,
-{
-    match retry_ctx
-        .retry_with_error_feedback_tracked(
-            &prompt_params,
-            &history_with_examples,
-            &config,
-            &parse_fn,
-            &log_success,
-        )
-        .await
-    {
-        Ok((parsed_response, retry_usage)) => {
-            let mut all_response_usage = initial_usage;
-            all_response_usage.extend(retry_usage);
-            if skip_learning {
-                let (response, pron_usage) =
-                    generate_and_apply_pronunciation(ctx, params, parsed_response).await;
-                Ok((response, all_response_usage, pron_usage))
-            } else {
-                run_post_response_agents(ctx, params, parsed_response, all_response_usage).await
-            }
-        }
-        Err(e) => Err(e),
+/// The retry generation settings, copied from the original reply request.
+fn reply_retry_config(request: &CompletionRequest<'_>) -> GenerationConfig {
+    GenerationConfig {
+        max_tokens: request.max_tokens,
+        temperature: request.temperature,
     }
 }
 
@@ -456,18 +428,6 @@ fn apply_pronunciation_result(
         Ok(output) => response.pronunciation_text = output.pronunciation_text,
         Err(e) => tracing::error!(error = %e, "Pronunciation agent failed"),
     }
-}
-
-async fn generate_and_apply_pronunciation(
-    ctx: &ResponseContext,
-    params: &GenerateResponseParams<'_>,
-    mut response: dialect_coach_shared::AgentResponse,
-) -> (dialect_coach_shared::AgentResponse, Vec<AgentUsage>) {
-    let (result, usage) = ctx
-        .generate_pronunciation_content(params, &response.response)
-        .await;
-    apply_pronunciation_result(&mut response, result);
-    (response, usage)
 }
 
 fn validate_user_message(message: &str, dialect: dialect_coach_shared::Dialect) -> Result<()> {
@@ -571,6 +531,15 @@ async fn execute_provider_completion(
     retry_completion_call(ctx.response_agent.as_ref(), request, 3).await
 }
 
+fn provider_failure(ctx: &ResponseContext, e: anyhow::Error) -> anyhow::Error {
+    log_provider_error(ctx, &e);
+    e.context(format!(
+        "Failed to get completion from provider {} model {}",
+        ctx.response_agent.provider(),
+        ctx.response_agent.model()
+    ))
+}
+
 fn log_provider_error(ctx: &ResponseContext, e: &anyhow::Error) {
     let provider = ctx.response_agent.provider();
     let model = ctx.response_agent.model();
@@ -592,5 +561,193 @@ fn merge_learning_outputs(
         explained: learning.explained,
         translated: translation.translated,
         exploratory: learning.exploratory,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use LearningSchedule::{AfterReply, Independent, Skip};
+    use dialect_coach_shared::{Explained, Translated};
+
+    fn schedule(learning: LearningSchedule<'_>, attach: bool, translate: bool) -> TurnSchedule<'_> {
+        TurnSchedule {
+            learning,
+            attach_items: attach,
+            translate,
+        }
+    }
+
+    fn check(mode: TeachingMode, skip: bool, previous: Option<&str>, expected: TurnSchedule) {
+        assert_eq!(turn_schedule(mode, skip, previous), expected, "{mode:?}");
+    }
+
+    #[test]
+    fn test_turn_schedule_guards() {
+        use TeachingMode::*;
+        let previous = Some("antes");
+        check(Corrective, true, previous, schedule(Skip, false, false));
+        check(Debug, false, previous, schedule(Skip, true, false));
+        check(Immersive, false, previous, schedule(Skip, true, true));
+        check(ErrorFinding, false, None, schedule(Skip, false, false));
+    }
+
+    #[test]
+    fn test_turn_schedule_learning_targets() {
+        use LearningTarget::*;
+        use TeachingMode::*;
+        let learner = schedule(Independent(LearnerMessage), true, true);
+        check(Corrective, false, None, learner);
+        let previous = schedule(Independent(PreviousAssistant("antes")), true, true);
+        check(ErrorFinding, false, Some("antes"), previous);
+        let after_reply = || schedule(AfterReply, true, true);
+        check(Explanatory, false, Some("antes"), after_reply());
+        check(StoryTeller, false, None, after_reply());
+    }
+
+    #[test]
+    fn test_applicable_learning_follows_schedule() {
+        assert_eq!(AfterReply.applicable("early", "late"), "late");
+        assert_eq!(Skip.applicable("early", "late"), "early");
+        let learner = Independent(LearningTarget::LearnerMessage);
+        assert_eq!(learner.applicable("early", "late"), "early");
+    }
+
+    fn usage(model: &str) -> AgentUsage {
+        AgentUsage {
+            timestamp: 0,
+            input_tokens: 1,
+            output_tokens: 1,
+            is_retry: false,
+            is_estimate: false,
+            provider: "stub".into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn test_accepted_reply_appends_retry_usage_or_keeps_initial_usage() {
+        let reply = AgentResponse::from("Está".to_string());
+        let accepted = accepted_reply(Ok((reply, vec![usage("retry")])), vec![usage("first")]);
+        let models: Vec<_> = accepted.1.iter().map(|u| u.model.as_str()).collect();
+        assert_eq!(models, ["first", "retry"]);
+        let rejected = accepted_reply(Err(anyhow::anyhow!("bad")), vec![usage("first")]);
+        assert!(rejected.0.is_err());
+        assert_eq!(rejected.1.len(), 1);
+    }
+
+    fn reply_request() -> CompletionRequest<'static> {
+        CompletionRequest {
+            format: response_format(),
+            preamble: "system",
+            prompt: "hola",
+            history: &[],
+            max_tokens: 256,
+            temperature: 0.7,
+        }
+    }
+
+    #[test]
+    fn test_reply_retry_prompt_copies_the_reply_request() {
+        let request = reply_request();
+        let prompt = reply_retry_prompt(&request, "bad");
+        let copied = (
+            prompt.original_preamble,
+            prompt.prompt,
+            prompt.error_message,
+        );
+        assert_eq!(copied, ("system", "hola", "bad"));
+        let retry_preamble = (prompt.preamble_builder)("system", "bad");
+        assert_eq!(
+            retry_preamble,
+            build_retry_response_preamble("system", "bad")
+        );
+    }
+
+    #[test]
+    fn test_reply_retry_config_copies_the_reply_request() {
+        let config = reply_retry_config(&reply_request());
+        assert_eq!((config.max_tokens, config.temperature), (256, 0.7));
+    }
+
+    #[test]
+    fn test_previous_assistant_message_finds_latest_reply() {
+        let history = [
+            RigMessage::assistant("primero"),
+            RigMessage::user("hola"),
+            RigMessage::assistant("segundo"),
+            RigMessage::user("otra vez"),
+        ];
+        assert_eq!(
+            previous_assistant_message(&history).as_deref(),
+            Some("segundo")
+        );
+        assert_eq!(previous_assistant_message(&history[1..2]), None);
+    }
+
+    fn learning() -> LearningAgentOutput {
+        LearningAgentOutput {
+            explained: vec![(Explained::new("vuelta".into(), "turn".into()), 0)],
+            ..LearningAgentOutput::empty()
+        }
+    }
+
+    fn translation() -> TranslationAgentOutput {
+        TranslationAgentOutput {
+            translated: vec![(Translated::new("bike".into(), "bici".into(), None), 0)],
+        }
+    }
+
+    fn pronounced() -> Result<PronunciationAgentOutput> {
+        Ok(PronunciationAgentOutput {
+            pronunciation_text: Some("ehtá".into()),
+        })
+    }
+
+    #[test]
+    fn test_finish_turn_merges_items_and_pronunciation() {
+        let items = merge_learning_results(Ok(learning()), Ok(translation()));
+        let response =
+            finish_turn(Ok("Está".to_string().into()), Some(items), pronounced()).unwrap();
+        assert_eq!(response.explained.unwrap().len(), 1);
+        assert_eq!(response.translated.unwrap()[0].0.translated_to, "bici");
+        assert_eq!(response.pronunciation_text.as_deref(), Some("ehtá"));
+    }
+
+    #[test]
+    fn test_finish_turn_without_items_leaves_them_unset() {
+        let response = finish_turn(Ok("Está".to_string().into()), None, pronounced()).unwrap();
+        assert!(response.mistakes.is_none() && response.translated.is_none());
+    }
+
+    #[test]
+    fn test_finish_turn_error_precedence() {
+        let failed = |name: &str| anyhow::anyhow!("{name} failed");
+        let both = merge_learning_results(Err(failed("learning")), Err(failed("translation")));
+        let reply_error = finish_turn(Err(failed("reply")), Some(both), pronounced());
+        assert_eq!(reply_error.unwrap_err().to_string(), "reply failed");
+        let both = merge_learning_results(Err(failed("learning")), Err(failed("translation")));
+        let learning_error = finish_turn(Ok("Está".to_string().into()), Some(both), pronounced());
+        assert_eq!(learning_error.unwrap_err().to_string(), "learning failed");
+        let translation = merge_learning_results(Ok(learning()), Err(failed("translation")));
+        let translation_error = finish_turn(
+            Ok("Está".to_string().into()),
+            Some(translation),
+            pronounced(),
+        );
+        assert_eq!(
+            translation_error.unwrap_err().to_string(),
+            "translation failed"
+        );
+    }
+
+    #[test]
+    fn test_finish_turn_tolerates_pronunciation_failure() {
+        let response = finish_turn(
+            Ok("Está".to_string().into()),
+            None,
+            Err(anyhow::anyhow!("down")),
+        );
+        assert_eq!(response.unwrap().pronunciation_text, None);
     }
 }
