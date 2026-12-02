@@ -271,9 +271,5 @@ fn test_chunk_huge_sentence_no_punctuation() {
         );
     }
 
-    // Reconstruct to ensure we didn't lose words
-    let reconstructed = chunks.join(" ");
-    // Note: reconstruction might have extra overlaps repeated, so exact matching is tricky.
-    // But we should at least find the words.
     assert!(chunks[0].starts_with("This is a"));
 }

@@ -1,18 +1,7 @@
-use dialect_coach_shared::models::{ArabicScript, LanguageOption};
+use super::message_bubble::font_class;
+use dialect_coach_shared::models::LanguageOption;
 use web_sys::KeyboardEvent;
 use yew::prelude::*;
-
-fn font_class(lang_option: &Option<LanguageOption>) -> &'static str {
-    match lang_option {
-        Some(LanguageOption::Arabic(script)) => match script {
-            ArabicScript::Naskh => "arabic-naskh",
-            ArabicScript::Ruqa => "arabic-ruqa",
-            ArabicScript::Latin => "arabic-latin",
-            ArabicScript::FullyVoweled => "arabic-naskh",
-        },
-        _ => "",
-    }
-}
 
 #[derive(Properties, PartialEq)]
 pub struct InputBoxProps {

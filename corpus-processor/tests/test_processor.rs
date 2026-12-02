@@ -1,7 +1,5 @@
 use corpus_processor::processor::*;
 use dialect_coach_shared::{Dialect, DialectDocument, Formality};
-use std::fs;
-use tempfile::tempdir;
 
 #[cfg(test)]
 mod tests {

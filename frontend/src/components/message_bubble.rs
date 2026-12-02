@@ -161,3 +161,25 @@ pub fn message_bubble(props: &MessageBubbleProps) -> Html {
         </div>
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dialect_coach_shared::models::{ArabicScript, JapaneseScript};
+
+    #[test]
+    fn font_class_maps_every_arabic_script() {
+        let class = |script| font_class(&Some(LanguageOption::Arabic(script)));
+        assert_eq!(class(ArabicScript::Naskh), "arabic-naskh");
+        assert_eq!(class(ArabicScript::Ruqa), "arabic-ruqa");
+        assert_eq!(class(ArabicScript::Latin), "arabic-latin");
+        assert_eq!(class(ArabicScript::FullyVoweled), "arabic-naskh");
+    }
+
+    #[test]
+    fn font_class_is_empty_for_other_options_and_none() {
+        let japanese = Some(LanguageOption::Japanese(JapaneseScript::Kanji));
+        assert_eq!(font_class(&japanese), "");
+        assert_eq!(font_class(&None), "");
+    }
+}

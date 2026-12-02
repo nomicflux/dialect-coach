@@ -1,4 +1,4 @@
-use assert_cmd::Command;
+use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::fs;
 use tempfile::tempdir;
@@ -8,7 +8,7 @@ use tempfile::tempdir;
 
 #[test]
 fn test_cli_help() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.arg("--help");
 
     cmd.assert()
@@ -22,7 +22,7 @@ fn test_cli_help() {
 
 #[test]
 fn test_cli_list_dialects() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.arg("list");
 
     cmd.assert()
@@ -35,7 +35,7 @@ fn test_cli_list_dialects() {
 
 #[test]
 fn test_cli_process_missing_required_args() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.arg("process");
 
     cmd.assert()
@@ -45,7 +45,7 @@ fn test_cli_process_missing_required_args() {
 
 #[test]
 fn test_cli_process_missing_language() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args(["process", "--dialect", "egyptian", "--input", "./test"]);
 
     cmd.assert()
@@ -55,7 +55,7 @@ fn test_cli_process_missing_language() {
 
 #[test]
 fn test_cli_process_missing_dialect() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args(["process", "--language", "arabic", "--input", "./test"]);
 
     cmd.assert()
@@ -65,7 +65,7 @@ fn test_cli_process_missing_dialect() {
 
 #[test]
 fn test_cli_process_missing_input() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args(["process", "--language", "arabic", "--dialect", "egyptian"]);
 
     cmd.assert()
@@ -79,7 +79,7 @@ fn test_cli_process_invalid_dialect() {
     let input_file = temp_dir.path().join("test.txt");
     fs::write(&input_file, "test content").unwrap();
 
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args([
         "process",
         "--language",
@@ -97,7 +97,7 @@ fn test_cli_process_invalid_dialect() {
 
 #[test]
 fn test_cli_process_nonexistent_input() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args([
         "process",
         "--language",
@@ -115,7 +115,7 @@ fn test_cli_process_nonexistent_input() {
 
 #[test]
 fn test_cli_upload_missing_input() {
-    let mut cmd = Command::cargo_bin("corpus-processor").unwrap();
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.arg("upload");
 
     cmd.assert()
