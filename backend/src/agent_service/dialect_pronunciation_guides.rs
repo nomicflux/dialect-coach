@@ -102,6 +102,43 @@ const KANSAI_JAPANESE_GUIDE: &str = r#"
 - Common word pitch differs: "ame" (rain) Tokyo LH, Kansai HL
 "#;
 
+const ISTANBUL_TURKISH_GUIDE: &str = r#"
+- ğ word-finally and before consonants lengthens the preceding vowel
+- 1sg future -AcAğIm → -AcAm / -IcAm: "gideceğim" → "gidecem", "yapacağım" → "yapıcam"
+- Progressive -iyor drops its r: "korkuyor" → "korkuyo", "yapıyorum" → "yapıyom"
+- bir → bi: "bi gün"
+"#;
+
+const CYPRIOT_TURKISH_GUIDE: &str = r#"
+- 2sg future -AcAksIn → -AcAn / -AcAŋ: "gideceksin" → "gidecen"
+- The velar nasal [ŋ] is kept
+- Voiceless ç, k, t are often voiced to c, g, d
+- Questions are formed without the suffix mi: "Gideceñ okula?"
+"#;
+
+const JAKARTA_INDONESIAN_GUIDE: &str = r#"
+- -kan → -in: "dibilangin"
+- meN- → bare nasal: "tulis" → "nulis"
+- a → e in final closed syllables: "benar" → "bener", "pintar" → "pinter"
+- sudah → udah, saja → aja; tidak → enggak / nggak, alongside tidak
+- Word-final k is a glottal stop for many speakers, an unreleased [k] for others
+"#;
+
+const JOHOR_RIAU_MALAY_GUIDE: &str = r#"
+- Word-final -a → [ə]: "saya" → "saye"
+- Word-final -r omitted: "pasar" → "pasa"
+- In informal registers: tidak → tak, hendak → nak, dekat → kat, sahaja → ja (informal spelling "jer"), sudah → dah, particle lah
+"#;
+
+const NAIROBI_KISWAHILI_GUIDE: &str = r#"
+- dh → d or z, th → t or s, gh → implosive g, kh → h, as in Nairobi slang (Sheng) and other non-standard dialects
+"#;
+
+const ZANZIBAR_KISWAHILI_GUIDE: &str = r#"
+- Standard Kiswahili, which is based on Kiunguja: stress on the penultimate syllable
+- ng' = [ŋ]
+"#;
+
 pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::SpanishMexican => MEXICAN_SPANISH_GUIDE,
@@ -115,6 +152,12 @@ pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
         Dialect::ArabicGulf => GULF_ARABIC_GUIDE,
         Dialect::JapaneseTokyo => TOKYO_JAPANESE_GUIDE,
         Dialect::JapaneseKansai => KANSAI_JAPANESE_GUIDE,
+        Dialect::TurkishIstanbul => ISTANBUL_TURKISH_GUIDE,
+        Dialect::TurkishCypriot => CYPRIOT_TURKISH_GUIDE,
+        Dialect::MalayJakarta => JAKARTA_INDONESIAN_GUIDE,
+        Dialect::MalayJohorRiau => JOHOR_RIAU_MALAY_GUIDE,
+        Dialect::SwahiliNairobi => NAIROBI_KISWAHILI_GUIDE,
+        Dialect::SwahiliKiunguja => ZANZIBAR_KISWAHILI_GUIDE,
         _ => "",
     }
 }
@@ -204,5 +247,47 @@ mod tests {
         let guide = build_dialect_pronunciation_guide(Dialect::JapaneseKansai);
         assert!(!guide.is_empty());
         assert!(guide.contains("devoicing RARE"));
+    }
+
+    #[test]
+    fn test_guide_istanbul_turkish() {
+        let guide = build_dialect_pronunciation_guide(Dialect::TurkishIstanbul);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("gidecem"));
+    }
+
+    #[test]
+    fn test_guide_cypriot_turkish() {
+        let guide = build_dialect_pronunciation_guide(Dialect::TurkishCypriot);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("gidecen"));
+    }
+
+    #[test]
+    fn test_guide_jakarta_indonesian() {
+        let guide = build_dialect_pronunciation_guide(Dialect::MalayJakarta);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("nulis"));
+    }
+
+    #[test]
+    fn test_guide_johor_riau_malay() {
+        let guide = build_dialect_pronunciation_guide(Dialect::MalayJohorRiau);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("pasa"));
+    }
+
+    #[test]
+    fn test_guide_nairobi_kiswahili() {
+        let guide = build_dialect_pronunciation_guide(Dialect::SwahiliNairobi);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("implosive"));
+    }
+
+    #[test]
+    fn test_guide_zanzibar_kiswahili() {
+        let guide = build_dialect_pronunciation_guide(Dialect::SwahiliKiunguja);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("penultimate"));
     }
 }

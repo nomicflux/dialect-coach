@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{User, UserState};
+use super::{BranchSettings, ConversationBranch, Dialect, Language, User, UserState};
 
 /// Version identifier for User schema
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -18,8 +18,9 @@ pub enum UserStateVersion {
     V3LanguageLevels,
     V4BranchSettings,
     V5PronunciationText,
-    #[default]
     V6BranchActivities,
+    #[default]
+    V7TurkishMalaySwahili,
 }
 
 pub type UserStateV1 = UserState;
@@ -32,7 +33,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V6BranchActivities;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V7TurkishMalaySwahili;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -100,6 +101,12 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         to: UserStateVersion::V6BranchActivities,
         forward: v5_to_v6_forward,
         backward: v5_to_v6_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V6BranchActivities,
+        to: UserStateVersion::V7TurkishMalaySwahili,
+        forward: v6_to_v7_forward,
+        backward: v6_to_v7_backward,
     },
 ];
 
@@ -568,6 +575,151 @@ fn v5_to_v6_backward(mut data: serde_json::Value) -> serde_json::Value {
     data
 }
 
+const V7_LANGUAGES: [Language; 3] = [Language::Malay, Language::Turkish, Language::Swahili];
+
+fn v6_to_v7_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v6_to_v7_backward(data: serde_json::Value) -> serde_json::Value {
+    delete_language_data(data, &V7_LANGUAGES)
+}
+
+fn delete_language_data(mut data: serde_json::Value, languages: &[Language]) -> serde_json::Value {
+    let ids: Vec<&str> = languages
+        .iter()
+        .flat_map(|language| Dialect::all_dialects_for_language(*language))
+        .map(|dialect| dialect.id())
+        .collect();
+    remove_entries_by_dialect(&mut data, &ids);
+    repair_message_languages(&mut data, languages);
+    remove_plan_step_items(&mut data, &ids);
+    repair_active_branch(&mut data);
+    repair_selected_language(&mut data, languages);
+    data
+}
+
+fn has_dialect(value: &serde_json::Value, pointer: &str, ids: &[&str]) -> bool {
+    value
+        .pointer(pointer)
+        .and_then(|dialect| dialect.as_str())
+        .is_some_and(|dialect| ids.contains(&dialect))
+}
+
+fn remove_array_entries(data: &mut serde_json::Value, key: &str, pointer: &str, ids: &[&str]) {
+    if let Some(items) = data.get_mut(key).and_then(|v| v.as_array_mut()) {
+        items.retain(|item| !has_dialect(item, pointer, ids));
+    }
+}
+
+fn remove_entries_by_dialect(data: &mut serde_json::Value, ids: &[&str]) {
+    remove_array_entries(data, "branches", "/dialect", ids);
+    remove_array_entries(data, "conversation_history", "/metadata/dialect", ids);
+    remove_array_entries(data, "learning_items", "/dialect", ids);
+    remove_array_entries(data, "learning_goals", "/dialect", ids);
+    remove_array_entries(data, "language_plans", "/dialect", ids);
+}
+
+fn repair_message_languages(data: &mut serde_json::Value, languages: &[Language]) {
+    let removed: Vec<serde_json::Value> = languages.iter().map(|l| serde_json::json!(l)).collect();
+    let history = data
+        .get_mut("conversation_history")
+        .and_then(|v| v.as_array_mut());
+    for message in history.into_iter().flatten() {
+        repair_message_language(message, &removed);
+    }
+}
+
+fn repair_message_language(message: &mut serde_json::Value, removed: &[serde_json::Value]) {
+    let actual = message
+        .pointer("/metadata/dialect")
+        .and_then(|dialect| dialect.as_str())
+        .and_then(Dialect::from_id)
+        .map(|dialect| serde_json::json!(dialect.language()));
+    if let (Some(actual), Some(slot)) = (actual, message.pointer_mut("/metadata/language"))
+        && removed.contains(slot)
+    {
+        *slot = actual;
+    }
+}
+
+fn remove_plan_step_items(data: &mut serde_json::Value, ids: &[&str]) {
+    let plans = data
+        .get_mut("language_plans")
+        .and_then(|v| v.as_array_mut());
+    for plan in plans.into_iter().flatten() {
+        let steps = plan.get_mut("steps").and_then(|v| v.as_array_mut());
+        for step in steps.into_iter().flatten() {
+            remove_step_items(step, ids);
+        }
+    }
+}
+
+fn remove_step_items(step: &mut serde_json::Value, ids: &[&str]) {
+    let items = step
+        .pointer_mut("/step_type/Learning/content/items")
+        .and_then(|v| v.as_array_mut());
+    if let Some(items) = items {
+        items.retain(|item| !has_dialect(item, "/dialect", ids));
+    }
+}
+
+fn repair_active_branch(data: &mut serde_json::Value) {
+    let active = data["active_branch_id"].clone();
+    let ids: Vec<serde_json::Value> = data["branches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|branch| branch["id"].clone())
+        .collect();
+    if ids.contains(&active) {
+        return;
+    }
+    match ids.first() {
+        Some(first) => data["active_branch_id"] = first.clone(),
+        None => insert_fallback_branch(data),
+    }
+}
+
+fn insert_fallback_branch(data: &mut serde_json::Value) {
+    let dialect = UserState::default_dialect_for_language(Language::Spanish, false)
+        .expect("Spanish language must have available dialects");
+    let branch = ConversationBranch::new(
+        None,
+        None,
+        None,
+        dialect,
+        vec![],
+        None,
+        BranchSettings::for_dialect(dialect),
+    );
+    data["active_branch_id"] = serde_json::json!(branch.id);
+    data["branches"] = serde_json::json!([branch]);
+}
+
+fn repair_selected_language(data: &mut serde_json::Value, languages: &[Language]) {
+    if !languages
+        .iter()
+        .any(|language| data["selected_language"] == serde_json::json!(language))
+    {
+        return;
+    }
+    if let Some(language) = active_branch_language(data) {
+        data["selected_language"] = language;
+    }
+}
+
+fn active_branch_language(data: &serde_json::Value) -> Option<serde_json::Value> {
+    data["branches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|branch| branch["id"] == data["active_branch_id"])
+        .and_then(|branch| branch["dialect"].as_str())
+        .and_then(Dialect::from_id)
+        .map(|dialect| serde_json::json!(dialect.language()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,7 +733,7 @@ mod tests {
     fn test_user_state_version_default() {
         assert_eq!(
             UserStateVersion::default(),
-            UserStateVersion::V6BranchActivities
+            UserStateVersion::V7TurkishMalaySwahili
         );
     }
 
@@ -615,7 +767,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V6BranchActivities);
+        assert_eq!(versioned.version, UserStateVersion::V7TurkishMalaySwahili);
         assert_eq!(versioned.data, data);
     }
 
@@ -1553,5 +1705,314 @@ mod activity_migration_tests {
                 )
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod language_deletion_tests {
+    use super::*;
+    use crate::models::{
+        Explained, Formality, LanguagePlan, LearningGoal, LearningItem, LearningItemType, Message,
+        MessageMetadata, PlanContent, PlanStatus, PlanStep, StepStatus, StepType, TeachingMode,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    const SPANISH: Dialect = Dialect::SpanishArgentinian;
+    const TURKISH: Dialect = Dialect::TurkishIstanbul;
+
+    fn branch(dialect: Dialect) -> ConversationBranch {
+        let settings = BranchSettings::for_dialect(dialect);
+        ConversationBranch::new(None, None, None, dialect, vec![], None, settings)
+    }
+
+    fn message(language: Language, dialect: Dialect) -> Message {
+        let metadata = MessageMetadata::at_now(
+            Formality::Informal,
+            TeachingMode::Immersive,
+            language,
+            dialect,
+            Uuid::new_v4(),
+        );
+        Message::user_message("hola".to_string(), metadata, None)
+    }
+
+    fn item(dialect: Dialect) -> LearningItem {
+        let explained = Explained::new("phrase".to_string(), "meaning".to_string());
+        LearningItem::new(LearningItemType::Explanation(explained), dialect)
+    }
+
+    fn goal(dialect: Dialect) -> LearningGoal {
+        LearningGoal {
+            completed: None,
+            goal: "Talk".to_string(),
+            dialect,
+        }
+    }
+
+    fn plan(dialect: Dialect, item_dialects: &[Dialect]) -> LanguagePlan {
+        let step = PlanStep {
+            id: Uuid::new_v4(),
+            step_number: 1,
+            title: "Step".to_string(),
+            step_type: StepType::Learning {
+                content: PlanContent {
+                    items: item_dialects.iter().map(|d| item(*d)).collect(),
+                },
+            },
+            instructions: String::new(),
+            status: StepStatus::NotStarted,
+            started_at: None,
+            completed_at: None,
+        };
+        let mut plan = LanguagePlan::new("Plan".to_string(), dialect, None, vec![step]);
+        plan.status = PlanStatus::NotStarted;
+        plan
+    }
+
+    fn state_with(
+        branches: Vec<ConversationBranch>,
+        active: usize,
+        selected: Language,
+    ) -> UserState {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.active_branch_id = branches[active].id;
+        state.branches = Arc::new(branches);
+        state.selected_language = selected;
+        state
+    }
+
+    fn fill_both_languages(state: &mut UserState) {
+        state.conversation_history = Arc::new(vec![
+            message(Language::Spanish, SPANISH),
+            message(Language::Turkish, TURKISH),
+        ]);
+        state.learning_items = Arc::new(vec![item(SPANISH), item(TURKISH)]);
+        state.learning_goals = Arc::new(vec![goal(SPANISH), goal(TURKISH)]);
+        state.language_plans = Arc::new(vec![plan(SPANISH, &[]), plan(TURKISH, &[])]);
+    }
+
+    fn backward(state: &UserState) -> serde_json::Value {
+        v6_to_v7_backward(serde_json::to_value(state).unwrap())
+    }
+
+    fn load_v6(data: serde_json::Value) -> UserState {
+        migrate_user_state_to_current(UserStateVersion::V6BranchActivities, data).unwrap()
+    }
+
+    fn assert_pre_v7(state: &UserState) {
+        let removed = |d: &Dialect| V7_LANGUAGES.contains(&d.language());
+        assert!(!V7_LANGUAGES.contains(&state.selected_language));
+        assert!(!state.branches.iter().any(|b| removed(&b.dialect)));
+        assert!(!state.learning_items.iter().any(|i| removed(&i.dialect)));
+        assert!(!state.learning_goals.iter().any(|g| removed(&g.dialect)));
+        assert!(!state.language_plans.iter().any(|p| removed(&p.dialect)));
+        for m in state.conversation_history.iter() {
+            assert!(!V7_LANGUAGES.contains(&m.metadata.language));
+            assert!(!removed(&m.metadata.dialect));
+        }
+        for plan in state.language_plans.iter() {
+            for step in &plan.steps {
+                if let StepType::Learning { content } = &step.step_type {
+                    assert!(!content.items.iter().any(|i| removed(&i.dialect)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_v6_data_loads_at_v7_unchanged() {
+        let state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        let data = serde_json::to_value(&state).unwrap();
+        let migrated =
+            run_user_state_migrations(UserStateVersion::V6BranchActivities, data.clone());
+        assert_eq!(migrated, data);
+        assert_eq!(load_v6(data), state);
+    }
+
+    #[test]
+    fn test_v7_is_registered_last_with_backward_step() {
+        let last = USER_STATE_MIGRATIONS.last().unwrap();
+        assert_eq!(last.from, UserStateVersion::V6BranchActivities);
+        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
+        let data = json!({"x": 1});
+        assert_eq!((last.forward)(data.clone()), data);
+        let state = state_with(vec![branch(SPANISH), branch(TURKISH)], 0, Language::Spanish);
+        let stripped = (last.backward)(serde_json::to_value(&state).unwrap());
+        assert_eq!(stripped["branches"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_active_branch_language_reads_active_branch_dialect() {
+        let data = json!({"active_branch_id": "a", "branches": [{"id": "b", "dialect": "french_swiss"}, {"id": "a", "dialect": "spanish_mexican"}]});
+        assert_eq!(active_branch_language(&data), Some(json!("spanish")));
+        let missing = json!({"active_branch_id": "z", "branches": []});
+        assert_eq!(active_branch_language(&missing), None);
+    }
+
+    #[test]
+    fn test_case_17_backward_removes_turkish_and_activates_spanish() {
+        let spanish = branch(SPANISH);
+        let spanish_id = spanish.id;
+        let mut state = state_with(vec![spanish, branch(TURKISH)], 1, Language::Turkish);
+        fill_both_languages(&mut state);
+        let loaded = load_v6(backward(&state));
+        assert_pre_v7(&loaded);
+        assert_eq!(loaded.active_branch_id, spanish_id);
+        assert_eq!(loaded.selected_language, Language::Spanish);
+        assert_eq!(loaded.branches.len(), 1);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
+    }
+
+    #[test]
+    fn test_case_18_only_turkish_data_becomes_fresh_account() {
+        let mut state = state_with(vec![branch(TURKISH)], 0, Language::Turkish);
+        state.conversation_history = Arc::new(vec![message(Language::Turkish, TURKISH)]);
+        let loaded = load_v6(backward(&state));
+        assert_pre_v7(&loaded);
+        assert_eq!(loaded.branches.len(), 1);
+        assert_eq!(loaded.branches[0].dialect, SPANISH);
+        assert_eq!(loaded.active_branch_id, loaded.branches[0].id);
+        assert_eq!(loaded.selected_language, Language::Spanish);
+        assert!(loaded.conversation_history.is_empty());
+    }
+
+    #[test]
+    fn test_case_19_plan_kept_with_turkish_step_item_removed() {
+        let mut state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        state.language_plans = Arc::new(vec![plan(SPANISH, &[SPANISH, TURKISH])]);
+        let loaded = load_v6(backward(&state));
+        assert_pre_v7(&loaded);
+        assert_eq!(loaded.language_plans.len(), 1);
+        let StepType::Learning { content } = &loaded.language_plans[0].steps[0].step_type else {
+            panic!("step must stay a learning step");
+        };
+        assert_eq!(content.items.len(), 1);
+        assert_eq!(content.items[0].dialect, SPANISH);
+    }
+
+    #[test]
+    fn test_case_21_kept_message_language_repaired() {
+        let mut state = state_with(vec![branch(SPANISH)], 0, Language::Turkish);
+        state.conversation_history = Arc::new(vec![message(Language::Turkish, SPANISH)]);
+        let loaded = load_v6(backward(&state));
+        assert_pre_v7(&loaded);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(
+            loaded.conversation_history[0].metadata.language,
+            Language::Spanish
+        );
+        assert_eq!(loaded.selected_language, Language::Spanish);
+    }
+
+    #[test]
+    fn test_has_dialect_matches_ids_at_pointer() {
+        let value =
+            json!({"metadata": {"dialect": "turkish_istanbul"}, "dialect": "spanish_mexican"});
+        assert!(has_dialect(
+            &value,
+            "/metadata/dialect",
+            &["turkish_istanbul"]
+        ));
+        assert!(!has_dialect(&value, "/dialect", &["turkish_istanbul"]));
+        assert!(!has_dialect(&value, "/missing", &["turkish_istanbul"]));
+    }
+
+    #[test]
+    fn test_remove_array_entries_keeps_other_dialects() {
+        let mut data = json!({"learning_items": [{"dialect": "turkish_cypriot"}, {"dialect": "spanish_mexican"}]});
+        remove_array_entries(
+            &mut data,
+            "learning_items",
+            "/dialect",
+            &["turkish_cypriot"],
+        );
+        assert_eq!(
+            data["learning_items"],
+            json!([{"dialect": "spanish_mexican"}])
+        );
+    }
+
+    #[test]
+    fn test_remove_entries_by_dialect_covers_every_collection() {
+        let entry =
+            json!({"dialect": "swahili_nairobi", "metadata": {"dialect": "swahili_nairobi"}});
+        let mut data = json!({
+            "branches": [entry], "conversation_history": [entry], "learning_items": [entry],
+            "learning_goals": [entry], "language_plans": [entry]
+        });
+        remove_entries_by_dialect(&mut data, &["swahili_nairobi"]);
+        for key in [
+            "branches",
+            "conversation_history",
+            "learning_items",
+            "learning_goals",
+            "language_plans",
+        ] {
+            assert_eq!(data[key], json!([]));
+        }
+    }
+
+    #[test]
+    fn test_repair_message_language_only_touches_removed_languages() {
+        let removed = [json!("turkish")];
+        let mut stale = json!({"metadata": {"language": "turkish", "dialect": "spanish_mexican"}});
+        repair_message_language(&mut stale, &removed);
+        assert_eq!(stale["metadata"]["language"], "spanish");
+        let mut fine = json!({"metadata": {"language": "french", "dialect": "french_swiss"}});
+        repair_message_language(&mut fine, &removed);
+        assert_eq!(fine["metadata"]["language"], "french");
+    }
+
+    #[test]
+    fn test_remove_step_items_ignores_review_steps() {
+        let mut review = json!({"step_type": {"Review": {"review_step_ids": []}}});
+        remove_step_items(&mut review, &["turkish_istanbul"]);
+        assert_eq!(
+            review,
+            json!({"step_type": {"Review": {"review_step_ids": []}}})
+        );
+    }
+
+    #[test]
+    fn test_repair_active_branch_keeps_existing_active() {
+        let mut data = json!({"active_branch_id": "b", "branches": [{"id": "a"}, {"id": "b"}]});
+        repair_active_branch(&mut data);
+        assert_eq!(data["active_branch_id"], "b");
+    }
+
+    #[test]
+    fn test_repair_active_branch_falls_back_to_first_remaining() {
+        let mut data = json!({"active_branch_id": "gone", "branches": [{"id": "a"}, {"id": "b"}]});
+        repair_active_branch(&mut data);
+        assert_eq!(data["active_branch_id"], "a");
+    }
+
+    #[test]
+    fn test_insert_fallback_branch_builds_spanish_root() {
+        let mut data = json!({"active_branch_id": "gone", "branches": []});
+        insert_fallback_branch(&mut data);
+        let branches = data["branches"].as_array().unwrap();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0]["dialect"], SPANISH.id());
+        assert_eq!(data["active_branch_id"], branches[0]["id"]);
+    }
+
+    #[test]
+    fn test_repair_selected_language_leaves_kept_language() {
+        let mut data = json!({"selected_language": "french", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "spanish_mexican"}]});
+        repair_selected_language(&mut data, &V7_LANGUAGES);
+        assert_eq!(data["selected_language"], "french");
+    }
+
+    #[test]
+    fn test_repair_selected_language_follows_active_branch() {
+        let mut data = json!({"selected_language": "swahili", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "french_swiss"}]});
+        repair_selected_language(&mut data, &V7_LANGUAGES);
+        assert_eq!(data["selected_language"], "french");
     }
 }

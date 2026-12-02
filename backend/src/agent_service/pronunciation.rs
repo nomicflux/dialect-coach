@@ -78,11 +78,7 @@ fn build_pronunciation_system_content(
     language_option: &Option<LanguageOption>,
 ) -> String {
     let dialect_name = dialect.name();
-    let specific_instructions = match language_option {
-        Some(LanguageOption::Arabic(_)) => build_arabic_pronunciation_system(dialect_name),
-        Some(LanguageOption::Japanese(_)) => build_japanese_pronunciation_system(dialect_name),
-        None => build_pronunciation_system_for_language(dialect),
-    };
+    let specific_instructions = pronunciation_instructions(dialect, language_option);
     let dialect_guide = build_dialect_pronunciation_guide(dialect);
     let dialect_guide_section = format_dialect_guide_section(dialect_guide);
 
@@ -98,15 +94,28 @@ Rewrite the given {dialect_name} text as it would actually be pronounced by a na
     )
 }
 
+fn pronunciation_instructions(
+    dialect: Dialect,
+    language_option: &Option<LanguageOption>,
+) -> String {
+    match language_option {
+        Some(LanguageOption::Arabic(_)) => build_arabic_pronunciation_system(dialect.name()),
+        Some(LanguageOption::Japanese(_)) => build_japanese_pronunciation_system(dialect.name()),
+        None => build_pronunciation_system_for_language(dialect),
+    }
+}
+
 fn build_pronunciation_system_for_language(dialect: Dialect) -> String {
     match dialect.language() {
-        Language::Spanish => build_spanish_pronunciation_system(dialect.name()),
+        Language::Spanish | Language::Malay | Language::Turkish | Language::Swahili => {
+            build_respelling_pronunciation_system(dialect.name())
+        }
         Language::French => build_french_pronunciation_system(dialect.name()),
         _ => String::new(),
     }
 }
 
-fn build_spanish_pronunciation_system(dialect_name: &str) -> String {
+fn build_respelling_pronunciation_system(dialect_name: &str) -> String {
     format!(
         r#"# TASK
 Rewrite the text to reflect actual {dialect_name} pronunciation for TTS rendering.
@@ -296,6 +305,46 @@ mod tests {
         let opt = Some(LanguageOption::Arabic(ArabicScript::Naskh));
         let content = build_pronunciation_system_content(Dialect::ArabicEgyptian, &opt);
         assert!(content.contains("glottal stop"));
+    }
+
+    #[test]
+    fn test_pronunciation_instructions_routes_by_option() {
+        let arabic = Some(LanguageOption::Arabic(ArabicScript::Naskh));
+        let japanese = Some(LanguageOption::Japanese(JapaneseScript::Kanji));
+        assert!(pronunciation_instructions(Dialect::ArabicEgyptian, &arabic).contains("harakat"));
+        assert!(pronunciation_instructions(Dialect::JapaneseTokyo, &japanese).contains("furigana"));
+        assert!(
+            pronunciation_instructions(Dialect::SpanishMexican, &None)
+                .contains("Mexican Spanish pronunciation")
+        );
+        assert!(pronunciation_instructions(Dialect::EnglishRP, &None).is_empty());
+    }
+
+    #[test]
+    fn test_respelling_system_text() {
+        let text = build_respelling_pronunciation_system("Istanbul Turkish");
+        assert!(text.contains("Rewrite the text to reflect actual Istanbul Turkish pronunciation"));
+    }
+
+    #[test]
+    fn test_system_content_turkish_has_respelling_and_guide() {
+        let content = build_pronunciation_system_content(Dialect::TurkishIstanbul, &None);
+        assert!(content.contains("actual Istanbul Turkish pronunciation"));
+        assert!(content.contains("gidecem"));
+    }
+
+    #[test]
+    fn test_system_content_malay_has_respelling_and_guide() {
+        let content = build_pronunciation_system_content(Dialect::MalayJakarta, &None);
+        assert!(content.contains("actual Jakarta Indonesian pronunciation"));
+        assert!(content.contains("nulis"));
+    }
+
+    #[test]
+    fn test_system_content_swahili_has_respelling_and_guide() {
+        let content = build_pronunciation_system_content(Dialect::SwahiliNairobi, &None);
+        assert!(content.contains("actual Nairobi Kiswahili pronunciation"));
+        assert!(content.contains("implosive"));
     }
 
     #[test]

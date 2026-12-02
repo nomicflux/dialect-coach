@@ -22,6 +22,9 @@ pub fn on_language_change(dispatch: Callback<UserDomainAction>) -> Callback<Even
                 "french" => Language::French,
                 "english" => Language::English,
                 "japanese" => Language::Japanese,
+                "malay" => Language::Malay,
+                "turkish" => Language::Turkish,
+                "swahili" => Language::Swahili,
                 _ => Language::Spanish,
             };
             dispatch.emit(UserDomainAction::Settings(SettingsAction::ChangeLanguage(

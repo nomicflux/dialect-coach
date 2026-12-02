@@ -81,14 +81,18 @@ pub fn needs_pronunciation_text(
     language_option: &Option<LanguageOption>,
 ) -> bool {
     match language_option {
-        Some(LanguageOption::Arabic(script)) => {
-            !matches!(script, ArabicScript::Latin | ArabicScript::FullyVoweled)
-        }
-        Some(LanguageOption::Japanese(script)) => {
-            matches!(script, JapaneseScript::Kanji)
-        }
+        Some(LanguageOption::Arabic(script)) => arabic_needs_pronunciation(*script),
+        Some(LanguageOption::Japanese(script)) => japanese_needs_pronunciation(*script),
         None => has_dialect_pronunciation_guide(dialect),
     }
+}
+
+fn arabic_needs_pronunciation(script: ArabicScript) -> bool {
+    !matches!(script, ArabicScript::Latin | ArabicScript::FullyVoweled)
+}
+
+fn japanese_needs_pronunciation(script: JapaneseScript) -> bool {
+    matches!(script, JapaneseScript::Kanji)
 }
 
 fn has_dialect_pronunciation_guide(dialect: Dialect) -> bool {
@@ -100,6 +104,12 @@ fn has_dialect_pronunciation_guide(dialect: Dialect) -> bool {
             | Dialect::SpanishColombian
             | Dialect::FrenchQuebecois
             | Dialect::FrenchAfrican
+            | Dialect::MalayJakarta
+            | Dialect::MalayJohorRiau
+            | Dialect::TurkishIstanbul
+            | Dialect::TurkishCypriot
+            | Dialect::SwahiliNairobi
+            | Dialect::SwahiliKiunguja
     )
 }
 
@@ -275,6 +285,36 @@ mod tests {
     #[test]
     fn test_needs_pronunciation_spanish_castilian_no_guide() {
         assert!(!needs_pronunciation_text(Dialect::SpanishCastilian, &None));
+    }
+
+    #[test]
+    fn test_needs_pronunciation_new_dialects() {
+        for dialect in [
+            Dialect::MalayJakarta,
+            Dialect::MalayJohorRiau,
+            Dialect::TurkishIstanbul,
+            Dialect::TurkishCypriot,
+            Dialect::SwahiliNairobi,
+            Dialect::SwahiliKiunguja,
+        ] {
+            assert!(needs_pronunciation_text(dialect, &None));
+        }
+    }
+
+    #[test]
+    fn test_arabic_needs_pronunciation_per_script() {
+        assert!(arabic_needs_pronunciation(ArabicScript::Naskh));
+        assert!(arabic_needs_pronunciation(ArabicScript::Ruqa));
+        assert!(!arabic_needs_pronunciation(ArabicScript::Latin));
+        assert!(!arabic_needs_pronunciation(ArabicScript::FullyVoweled));
+    }
+
+    #[test]
+    fn test_japanese_needs_pronunciation_per_script() {
+        assert!(japanese_needs_pronunciation(JapaneseScript::Kanji));
+        assert!(!japanese_needs_pronunciation(JapaneseScript::Romaji));
+        assert!(!japanese_needs_pronunciation(JapaneseScript::OnlyKana));
+        assert!(!japanese_needs_pronunciation(JapaneseScript::KanjiWithRuby));
     }
 
     #[test]

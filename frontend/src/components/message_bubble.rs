@@ -68,6 +68,9 @@ fn language_code(lang: Language) -> &'static str {
         Language::French => "fr",
         Language::English => "en",
         Language::Japanese => "ja",
+        Language::Malay => "ms",
+        Language::Turkish => "tr",
+        Language::Swahili => "sw",
     }
 }
 
@@ -174,6 +177,12 @@ mod tests {
         assert_eq!(class(ArabicScript::Ruqa), "arabic-ruqa");
         assert_eq!(class(ArabicScript::Latin), "arabic-latin");
         assert_eq!(class(ArabicScript::FullyVoweled), "arabic-naskh");
+    }
+
+    #[test]
+    fn language_code_covers_every_language() {
+        let codes: Vec<&str> = Language::all().into_iter().map(language_code).collect();
+        assert_eq!(codes, ["es", "ar", "fr", "en", "ja", "ms", "tr", "sw"]);
     }
 
     #[test]

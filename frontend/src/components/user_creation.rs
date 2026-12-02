@@ -118,6 +118,9 @@ pub fn user_creation(props: &UserCreationProps) -> Html {
                         "French" => Some(Language::French),
                         "English" => Some(Language::English),
                         "Japanese" => Some(Language::Japanese),
+                        "Indonesian / Malay" => Some(Language::Malay),
+                        "Turkish" => Some(Language::Turkish),
+                        "Kiswahili" => Some(Language::Swahili),
                         _ => None,
                     };
                     if let Some(new_lang) = lang {

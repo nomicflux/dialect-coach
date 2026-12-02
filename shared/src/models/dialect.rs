@@ -77,6 +77,24 @@ pub enum Dialect {
     JapaneseKyushu,
     #[serde(rename = "japanese_hokkaido")]
     JapaneseHokkaido,
+
+    // Malay dialects
+    #[serde(rename = "malay_jakarta")]
+    MalayJakarta,
+    #[serde(rename = "malay_johor_riau")]
+    MalayJohorRiau,
+
+    // Turkish dialects
+    #[serde(rename = "turkish_istanbul")]
+    TurkishIstanbul,
+    #[serde(rename = "turkish_cypriot")]
+    TurkishCypriot,
+
+    // Swahili dialects
+    #[serde(rename = "swahili_nairobi")]
+    SwahiliNairobi,
+    #[serde(rename = "swahili_kiunguja")]
+    SwahiliKiunguja,
 }
 
 impl Dialect {
@@ -117,6 +135,12 @@ impl Dialect {
             | Self::JapaneseTohoku
             | Self::JapaneseKyushu
             | Self::JapaneseHokkaido => Language::Japanese,
+
+            Self::MalayJakarta | Self::MalayJohorRiau => Language::Malay,
+
+            Self::TurkishIstanbul | Self::TurkishCypriot => Language::Turkish,
+
+            Self::SwahiliNairobi | Self::SwahiliKiunguja => Language::Swahili,
         }
     }
 
@@ -158,6 +182,15 @@ impl Dialect {
             Self::JapaneseTohoku => "japanese_tohoku",
             Self::JapaneseKyushu => "japanese_kyushu",
             Self::JapaneseHokkaido => "japanese_hokkaido",
+
+            Self::MalayJakarta => "malay_jakarta",
+            Self::MalayJohorRiau => "malay_johor_riau",
+
+            Self::TurkishIstanbul => "turkish_istanbul",
+            Self::TurkishCypriot => "turkish_cypriot",
+
+            Self::SwahiliNairobi => "swahili_nairobi",
+            Self::SwahiliKiunguja => "swahili_kiunguja",
         }
     }
 
@@ -198,6 +231,15 @@ impl Dialect {
             Self::JapaneseTohoku => "Tohoku Japanese",
             Self::JapaneseKyushu => "Kyushu Japanese",
             Self::JapaneseHokkaido => "Hokkaido Japanese",
+
+            Self::MalayJakarta => "Jakarta Indonesian",
+            Self::MalayJohorRiau => "Johor-Riau Malay",
+
+            Self::TurkishIstanbul => "Istanbul Turkish",
+            Self::TurkishCypriot => "Cypriot Turkish",
+
+            Self::SwahiliNairobi => "Nairobi Kiswahili",
+            Self::SwahiliKiunguja => "Zanzibar Kiswahili (Kiunguja)",
         }
     }
 
@@ -256,6 +298,18 @@ impl Dialect {
         ]
     }
 
+    fn all_malay_dialects() -> Vec<Dialect> {
+        vec![Self::MalayJakarta, Self::MalayJohorRiau]
+    }
+
+    fn all_turkish_dialects() -> Vec<Dialect> {
+        vec![Self::TurkishIstanbul, Self::TurkishCypriot]
+    }
+
+    fn all_swahili_dialects() -> Vec<Dialect> {
+        vec![Self::SwahiliNairobi, Self::SwahiliKiunguja]
+    }
+
     pub fn all_dialects_for_language(language: Language) -> Vec<Dialect> {
         match language {
             Language::Spanish => Self::all_spanish_dialects(),
@@ -263,6 +317,9 @@ impl Dialect {
             Language::French => Self::all_french_dialects(),
             Language::English => Self::all_english_dialects(),
             Language::Japanese => Self::all_japanese_dialects(),
+            Language::Malay => Self::all_malay_dialects(),
+            Language::Turkish => Self::all_turkish_dialects(),
+            Language::Swahili => Self::all_swahili_dialects(),
         }
     }
 
@@ -313,6 +370,12 @@ impl Dialect {
             Self::JapaneseTohoku,
             Self::JapaneseKyushu,
             Self::JapaneseHokkaido,
+            Self::MalayJakarta,
+            Self::MalayJohorRiau,
+            Self::TurkishIstanbul,
+            Self::TurkishCypriot,
+            Self::SwahiliNairobi,
+            Self::SwahiliKiunguja,
         ]
     }
 
@@ -350,6 +413,12 @@ impl Dialect {
             "japanese_tohoku" => Some(Self::JapaneseTohoku),
             "japanese_kyushu" => Some(Self::JapaneseKyushu),
             "japanese_hokkaido" => Some(Self::JapaneseHokkaido),
+            "malay_jakarta" => Some(Self::MalayJakarta),
+            "malay_johor_riau" => Some(Self::MalayJohorRiau),
+            "turkish_istanbul" => Some(Self::TurkishIstanbul),
+            "turkish_cypriot" => Some(Self::TurkishCypriot),
+            "swahili_nairobi" => Some(Self::SwahiliNairobi),
+            "swahili_kiunguja" => Some(Self::SwahiliKiunguja),
             _ => None,
         }
     }
@@ -807,6 +876,75 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    const NEW_DIALECTS: [Dialect; 6] = [
+        Dialect::MalayJakarta,
+        Dialect::MalayJohorRiau,
+        Dialect::TurkishIstanbul,
+        Dialect::TurkishCypriot,
+        Dialect::SwahiliNairobi,
+        Dialect::SwahiliKiunguja,
+    ];
+
+    #[test]
+    fn test_from_id_round_trips_every_dialect() {
+        for dialect in Dialect::all() {
+            assert_eq!(Dialect::from_id(dialect.id()), Some(dialect));
+        }
+    }
+
+    #[test]
+    fn test_saved_name_equals_id_for_every_dialect() {
+        for dialect in Dialect::all() {
+            assert_eq!(
+                serde_json::to_value(dialect).unwrap(),
+                serde_json::Value::String(dialect.id().into())
+            );
+        }
+    }
+
+    #[test]
+    fn test_all_dialects_for_language_cover_all() {
+        let from_languages: Vec<Dialect> = Language::all()
+            .into_iter()
+            .flat_map(Dialect::all_dialects_for_language)
+            .collect();
+        assert_eq!(from_languages.len(), Dialect::all().len());
+        for dialect in Dialect::all() {
+            assert!(from_languages.contains(&dialect));
+        }
+    }
+
+    #[test]
+    fn test_new_dialects_languages_ids_and_names() {
+        let expected = [
+            (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
+            (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
+            (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
+            (Language::Turkish, "turkish_cypriot", "Cypriot Turkish"),
+            (Language::Swahili, "swahili_nairobi", "Nairobi Kiswahili"),
+            (
+                Language::Swahili,
+                "swahili_kiunguja",
+                "Zanzibar Kiswahili (Kiunguja)",
+            ),
+        ];
+        for (dialect, (language, id, name)) in NEW_DIALECTS.into_iter().zip(expected) {
+            assert_eq!(dialect.language(), language);
+            assert_eq!(dialect.id(), id);
+            assert_eq!(dialect.name(), name);
+        }
+    }
+
+    #[test]
+    fn test_new_dialects_are_experimental_without_tts_or_corpus() {
+        for dialect in NEW_DIALECTS {
+            let features = dialect_features(dialect);
+            assert!(features.is_experimental);
+            assert!(!features.has_tts());
+            assert!(!features.has_corpus);
         }
     }
 }
