@@ -6,6 +6,9 @@
 .activity-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
 .activity-title.expanded { white-space: normal; overflow-wrap: anywhere; }
 .activity-count { flex: none; font-size: .875rem; }
+.activity-count.pending { animation: activity-pending 1.4s ease-in-out infinite; }
+@keyframes activity-pending { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .activity-count.pending { animation: none; opacity: .5; } }
 .activity-body { max-height: min(16rem, 30dvh); overflow-y: auto; overflow-wrap: anywhere; padding: 0 .5rem .5rem; }
 .activity-body p { margin: .5rem 0; }
 .activity-stale { opacity: .75; }

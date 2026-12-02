@@ -534,20 +534,26 @@ LEARNING_API_KEY=custom_anthropic_key  # Use different API key than global
 
 ### Running the Application
 
-**Backend Server:**
+**Docker Compose Stack:**
 ```bash
-cd backend
-cargo run
-# Server starts on http://localhost:3000
-# WebSocket endpoint: ws://localhost:3000/ws
-# Health check: http://localhost:3000/health
+bin/startup
+# Builds the images in docker-bake.hcl (docker buildx bake) and starts
+# docker-compose.yml (docker compose up), logging to server_startup.log
+# Frontend: http://localhost:8080
+# Backend: http://localhost:3000 (WebSocket ws://localhost:3000/ws, health /health)
+
+# The stack runs prebuilt images: rebuild one to deploy a code change
+docker buildx bake frontend
+docker compose up -d frontend
 ```
 
-**Frontend Development:**
-```bash  
+**Outside Docker** (uses the same ports, 3000 and 8080, as the stack):
+```bash
+# From the repo root, where the backend reads config.yaml
+cargo run --bin backend
+
 cd frontend
-trunk serve  
-# Dev server on http://localhost:8080
+trunk serve
 # Auto-reloads on file changes
 ```
 
@@ -555,11 +561,11 @@ trunk serve
 ```bash
 cd corpus-processor
 
-# Process dialect texts
-cargo run -- process --input ./corpus_data/spanish_mexican/ --output ./processed/es-mx.jsonl
+# Process dialect texts; writes processed/arabic_egyptian_enriched.jsonl
+cargo run -- process --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed
 
 # Upload to vector database
-cargo run -- upload --input ./processed/es-mx.jsonl
+cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl
 
 # List supported dialects
 cargo run -- list
@@ -569,8 +575,9 @@ cargo run -- list
 
 **Unit Tests:**
 ```bash
-cargo test                           # All crates
+cargo test                           # Workspace crates (shared, frontend, backend)
 cargo test -p dialect-coach-backend  # Backend only
+cd corpus-processor && cargo test    # Corpus processor (excluded from the workspace)
 ```
 
 **Integration Testing:**

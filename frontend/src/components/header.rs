@@ -65,9 +65,9 @@ fn render_header_actions(props: &HeaderProps) -> Html {
 fn render_brand(is_visitor: bool) -> Html {
     html! {
         <div class="header-brand">
-            <h1 class="app-title">{"🎯 Dialect Coach"}</h1>
+            <h1 class="app-title">{"💬 Dialect Coach"}</h1>
             {if is_visitor {
-                html! { <p class="app-subtitle">{"Practice Spanish, Arabic, and French dialects with AI agents"}</p> }
+                html! { <p class="app-subtitle">{"Practice Linguistic dialects with AI agents"}</p> }
             } else { html! {} }}
         </div>
     }

@@ -7,10 +7,10 @@
 - `corpus-processor/` provides the CLI for processing dialect corpora; raw text lives under `corpus-data/` and staged exports under `corpus-downloads/`.
 
 ## Build, Test, and Development Commands
-- `cargo build` (root) compiles the entire workspace; add `--release` before publishing artifacts.
-- `cargo run -p backend` starts the WebSocket API on `http://localhost:3000` (health probe at `/health`).
-- `cd frontend && trunk serve` launches the development UI at `http://localhost:8080` and re-builds on change.
-- `cd corpus-processor && cargo run -- process --input corpus-data/spanish_mexican --output processed/es-mx.jsonl` prepares data before `cargo run -- upload --input processed/es-mx.jsonl` syncs to Qdrant. The upload (and other Qdrant commands) require `QDRANT_URL` in `.env` or via the `--url` flag.
+- `cargo build` (root) compiles the workspace (`shared`, `frontend`, `backend`); add `--release` before publishing artifacts. `corpus-processor` is excluded from the workspace and builds from its own directory.
+- The app runs as the Docker Compose stack in `docker-compose.yml`: frontend at `http://localhost:8080`, backend at `http://localhost:3000` (health probe at `/health`), plus Postgres. `bin/startup` builds the images defined in `docker-bake.hcl` (`docker buildx bake`) and starts the stack (`docker compose up`), logging to `server_startup.log`. The stack runs those images, so a code change reaches it only through a rebuilt image: `docker buildx bake frontend` (or `backend`), then `docker compose up -d frontend` (or `backend`).
+- Outside Docker, `cargo run --bin backend` (from the repo root, where it reads `config.yaml`) starts the WebSocket API, and `cd frontend && trunk serve` launches the development UI and re-builds on change. They use the same ports, 3000 and 8080, as the stack's backend and frontend.
+- `cd corpus-processor && cargo run -- process --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed` writes `processed/arabic_egyptian_enriched.jsonl`; `cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl` syncs it to Qdrant. `cargo run -- list` prints the dialect IDs. The upload (and other Qdrant commands) require `QDRANT_URL` in `.env` or via the `--url` flag.
 
 ## Running with Ollama in Docker
 
@@ -39,7 +39,7 @@ The frontend opens at [http://localhost:8080](http://localhost:8080). The Ollama
 - Prefer explicit `anyhow::Result` returns, instrument async paths with `tracing`, and keep Yew hooks small, composable functions.
 
 ## Testing Guidelines
-- `cargo test` covers every crate; scope to `cargo test -p backend` or `cargo test -p shared` for targeted runs.
+- `cargo test` covers the workspace crates; scope to `cargo test -p dialect-coach-backend` or `cargo test -p dialect-coach-shared` for targeted runs. `cd corpus-processor && cargo test` covers the corpus processor.
 - Integration specs live under `backend/tests/` and workspace-level checks such as `test_unicode_safety.rs`; mirror the `{module}_tests` naming style.
 - Exercise the WebSocket manually with `websocat ws://localhost:3000/ws` and the sample `ClientEnvelope` request from `DEVELOPER_GUIDE.md` before PR submission. Every request, reply and usage push travels over this one connection; a reply carries its request's `id`.
 

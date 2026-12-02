@@ -45,9 +45,62 @@ normal case, not the rare one: a rope whose bounding box reported
 ```bash
 cargo check    # Check all crates
 cargo test     # Run library
-cd backend && cargo run       # Run backend server
-cd frontend && trunk serve    # Run frontend dev server
 ```
+
+## Running the App
+
+The app runs as the Docker Compose stack in `docker-compose.yml`, on Colima:
+frontend (nginx) at http://localhost:8080, backend at http://localhost:3000,
+plus postgres. Compose runs prebuilt images defined in `docker-bake.hcl`.
+
+- `docker ps` shows whether the stack is up. `lsof` lists ports 8080 and 3000
+  under `ssh` (the Colima port forward), not under the app's name.
+- `bin/startup` builds every image (`docker buildx bake`) and starts the stack
+  (`docker compose up`), logging to `server_startup.log`.
+- A code change reaches the running app only through a rebuilt image. Builds
+  in the checkout (`cargo`, `trunk`) leave the running app unchanged.
+- The Ollama overlay is documented in README.md.
+
+## Before Running Anything
+
+Read README.md, AGENTS.md, docs/LESSONS_LEARNED.md, bin/startup,
+docker-compose.yml and docker-bake.hcl in full before the first command
+that starts, builds or deploys the app.
+
+Find out whether the app is already running before starting anything:
+`docker ps` lists the Compose stack, and on Colima, `lsof` shows its
+forwarded ports under `ssh`. When it is running, work against it: rebuild
+and recreate only the service you changed, then hard-reload the browser
+before looking, since the browser can serve a cached index.html that points
+at the previous build.
+
+## The User's Data Is Real
+
+Every conversation, activity and goal in the running app belongs to the user.
+Some changes cannot be undone; a completed activity goal cannot be
+uncompleted. A visual check reads the screen only: send no messages, and
+start, edit or end nothing, in the user's conversations. When a check needs
+the app to act, ask the user how to produce that state first.
+
+## The Working Tree Is Shared
+
+Other agents edit this checkout at the same time. Run `git status` before any
+build or deploy, and name every changed file you did not edit to the user
+before it ships. Your scope, and any reviewer's scope, is the files you
+changed: give reviewers those paths, never the whole `git diff`. Another
+agent's change is never yours to keep, revert or judge.
+
+## When a Command Fails
+
+Running tools is your responsibility. Read the full output of every failure.
+
+When a command that should work, according to the repo's docs and code,
+fails in a way they do not explain, raise it with the user.
+
+When the failure is your own misuse of a tool (wrong flags, wrong directory,
+a guessed command, a command you ran without reading how it is used), correct
+it yourself and leave the user out of it: read the docs or code that say how
+the command is used, then run the documented form.
 
 ## Code Modification Rules
 
