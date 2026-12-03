@@ -156,6 +156,7 @@ pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
         Language::Turkish => turkish_guide(dialect),
         Language::Swahili => swahili_guide(dialect),
         Language::Persian => persian_guide(dialect),
+        Language::Mandarin => "",
     }
 }
 

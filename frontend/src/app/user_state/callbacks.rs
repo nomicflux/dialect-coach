@@ -4,8 +4,8 @@ use crate::app::app_state::{
 };
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
-    ArabicScript, Dialect, Formality, JapaneseScript, Language, LanguageLevel, PersianScript,
-    TeachingMode, UserGender,
+    ArabicScript, ChineseCharacters, Dialect, Formality, JapaneseScript, Language, LanguageLevel,
+    MandarinScript, PersianScript, TeachingMode, UserGender,
 };
 use log::info;
 use std::rc::Rc;
@@ -22,6 +22,7 @@ pub fn language_from_value(value: &str) -> Language {
         "turkish" => Language::Turkish,
         "swahili" => Language::Swahili,
         "persian" => Language::Persian,
+        "mandarin" => Language::Mandarin,
         _ => Language::Spanish,
     }
 }
@@ -245,6 +246,44 @@ pub fn on_persian_script_change(dispatch: Callback<UserDomainAction>) -> Callbac
     })
 }
 
+pub fn mandarin_script_from_value(value: &str) -> MandarinScript {
+    match value {
+        "pinyin" => MandarinScript::Pinyin,
+        "hanzi_with_zhuyin" => MandarinScript::HanziWithZhuyin,
+        "hanzi" => MandarinScript::Hanzi,
+        _ => MandarinScript::HanziWithPinyin,
+    }
+}
+
+pub fn chinese_characters_from_value(value: &str) -> ChineseCharacters {
+    match value {
+        "traditional" => ChineseCharacters::Traditional,
+        _ => ChineseCharacters::Simplified,
+    }
+}
+
+pub fn on_mandarin_script_change(dispatch: Callback<UserDomainAction>) -> Callback<Event> {
+    Callback::from(move |e: Event| {
+        if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+            let script = mandarin_script_from_value(&select.value());
+            dispatch.emit(UserDomainAction::Settings(
+                SettingsAction::SetMandarinScript(script),
+            ));
+        }
+    })
+}
+
+pub fn on_chinese_characters_change(dispatch: Callback<UserDomainAction>) -> Callback<Event> {
+    Callback::from(move |e: Event| {
+        if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+            let characters = chinese_characters_from_value(&select.value());
+            dispatch.emit(UserDomainAction::Settings(
+                SettingsAction::SetChineseCharacters(characters),
+            ));
+        }
+    })
+}
+
 pub fn on_create_branch(dispatch: Callback<UserDomainAction>) -> Callback<Uuid> {
     Callback::from(move |message_id: Uuid| {
         info!("Creating branch from message: {}", message_id);
@@ -305,6 +344,7 @@ mod tests {
             ("turkish", Language::Turkish),
             ("swahili", Language::Swahili),
             ("persian", Language::Persian),
+            ("mandarin", Language::Mandarin),
         ] {
             assert_eq!(language_from_value(value), language);
         }
@@ -322,6 +362,30 @@ mod tests {
         assert_eq!(
             persian_script_from_value("fully_voweled"),
             PersianScript::FullyVoweled
+        );
+    }
+
+    #[test]
+    fn mandarin_values_map_every_select_option() {
+        for (value, expected) in [
+            ("pinyin", MandarinScript::Pinyin),
+            ("hanzi_with_pinyin", MandarinScript::HanziWithPinyin),
+            ("hanzi_with_zhuyin", MandarinScript::HanziWithZhuyin),
+            ("hanzi", MandarinScript::Hanzi),
+        ] {
+            assert_eq!(mandarin_script_from_value(value), expected);
+        }
+    }
+
+    #[test]
+    fn chinese_character_values_map_every_select_option() {
+        assert_eq!(
+            chinese_characters_from_value("simplified"),
+            ChineseCharacters::Simplified
+        );
+        assert_eq!(
+            chinese_characters_from_value("traditional"),
+            ChineseCharacters::Traditional
         );
     }
 }

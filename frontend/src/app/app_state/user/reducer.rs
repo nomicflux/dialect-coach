@@ -1,3 +1,4 @@
+use super::actions::SettingsAction::*;
 use super::actions::{
     BranchAction, LearningAction, MessageAction, PlanAction, SettingsAction, UserStateAction,
 };
@@ -347,7 +348,6 @@ pub(crate) fn reduce_plan(next: &mut UserState, action: PlanAction) {
 }
 
 pub(crate) fn reduce_settings(next: &mut UserState, action: SettingsAction) {
-    use SettingsAction::*;
     match action {
         ChangeDialect(dialect) => change_dialect(next, dialect),
         ChangeLanguage(language) => change_language(next, language),
@@ -355,15 +355,21 @@ pub(crate) fn reduce_settings(next: &mut UserState, action: SettingsAction) {
         ChangeTeachingMode(tm) => update_active_branch(next, |b| b.settings.teaching_mode = tm),
         UpdateGender(gender) => next.user_gender = gender,
         UpdateLevel(level) => update_active_branch(next, |b| b.settings.language_level = level),
-        ToggleTTS => next.tts_enabled ^= true,
-        ToggleExperimentalDialects => next.show_experimental_dialects ^= true,
+        ToggleTTS | ToggleExperimentalDialects => toggle_settings(next, action),
         CycleDialect => cycle_active_dialect(next),
         CycleFormality => cycle_active_formality(next),
         CycleTeachingMode(is_admin) => cycle_active_teaching_mode(next, is_admin),
         SetArabicScript(s) => update_language_options(next, |o| o.arabic_script = s),
         SetJapaneseScript(s) => update_language_options(next, |o| o.japanese_script = s),
         SetPersianScript(s) => update_language_options(next, |o| o.persian_script = s),
+        SetMandarinScript(s) => update_language_options(next, |o| o.mandarin_script = s),
+        SetChineseCharacters(c) => update_language_options(next, |o| o.chinese_characters = c),
     }
+}
+
+fn toggle_settings(next: &mut UserState, action: SettingsAction) {
+    next.tts_enabled ^= action == ToggleTTS;
+    next.show_experimental_dialects ^= action == ToggleExperimentalDialects;
 }
 
 fn update_language_options(next: &mut UserState, update: impl FnOnce(&mut LanguageOptions)) {
@@ -645,6 +651,42 @@ mod tests {
     use dialect_coach_shared::{LanguagePlan, Mistake, PlanContent, PlanStep, StepType};
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn toggle_settings_changes_only_the_selected_flag() {
+        let mut state = UserState::new(Uuid::new_v4());
+        let (tts, experimental) = (state.tts_enabled, state.show_experimental_dialects);
+        toggle_settings(&mut state, ToggleTTS);
+        assert_eq!(
+            (state.tts_enabled, state.show_experimental_dialects),
+            (!tts, experimental)
+        );
+        toggle_settings(&mut state, ToggleExperimentalDialects);
+        assert_eq!(
+            (state.tts_enabled, state.show_experimental_dialects),
+            (!tts, !experimental)
+        );
+    }
+
+    #[test]
+    fn mandarin_settings_actions_update_only_active_branch() {
+        use SettingsAction::*;
+        use dialect_coach_shared::models::{ChineseCharacters, MandarinScript};
+        let mut state = UserState::new(Uuid::new_v4());
+        reduce_settings(&mut state, ChangeLanguage(Language::Mandarin));
+        reduce_settings(&mut state, SetMandarinScript(MandarinScript::Hanzi));
+        reduce_settings(
+            &mut state,
+            SetChineseCharacters(ChineseCharacters::Traditional),
+        );
+        let options = &state.active_branch_settings().language_options;
+        assert_eq!(
+            (options.mandarin_script, options.chinese_characters),
+            (MandarinScript::Hanzi, ChineseCharacters::Traditional)
+        );
+        let previous = &state.branches[0].settings.language_options;
+        assert_eq!(previous.chinese_characters, ChineseCharacters::Simplified);
+    }
 
     #[test]
     fn test_preferred_dialect_prefers_existing_branch_then_default() {

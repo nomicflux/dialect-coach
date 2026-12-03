@@ -262,6 +262,7 @@ pub fn create_new_branch_for_language(state: &mut UserState, dialect: Dialect) {
     settings.language_level = settings
         .language_level
         .convert_for_language(dialect.language());
+    settings.language_options = settings.language_options.with_dialect_defaults(dialect);
     let new_branch = ConversationBranch::new(None, None, None, dialect, vec![], plan_id, settings);
     let new_branch_id = new_branch.id;
     Arc::make_mut(&mut state.branches).push(new_branch);
@@ -304,6 +305,75 @@ fn find_branch_with_most_recent_message(state: &UserState, dialect: Dialect) -> 
 mod tests {
     use super::*;
     use dialect_coach_shared::models::MistakeCategory;
+
+    use crate::app::app_state::user::actions::SettingsAction;
+    use crate::app::app_state::user::reducer::reduce_settings;
+    use dialect_coach_shared::models::{
+        CefrLevel, ChineseCharacters, Language, LanguageLevel, MandarinScript,
+    };
+
+    fn mandarin_options(state: &UserState) -> (MandarinScript, ChineseCharacters) {
+        let options = &state.active_branch_settings().language_options;
+        (options.mandarin_script, options.chinese_characters)
+    }
+
+    fn assert_options(state: &UserState, script: MandarinScript, characters: ChineseCharacters) {
+        assert_eq!(mandarin_options(state), (script, characters));
+    }
+
+    fn initial_mandarin_state() -> UserState {
+        let mut state = UserState::new(Uuid::new_v4());
+        reduce_settings(
+            &mut state,
+            SettingsAction::ChangeLanguage(Language::Mandarin),
+        );
+        state
+    }
+
+    #[test]
+    fn mandarin_language_switch_starts_putonghua_at_cefr() {
+        let state = initial_mandarin_state();
+        assert_eq!(state.active_branch_dialect(), Dialect::MandarinPutonghua);
+        assert_eq!(
+            state.active_branch_settings().language_level,
+            LanguageLevel::Cefr(CefrLevel::B1)
+        );
+        assert_options(
+            &state,
+            MandarinScript::HanziWithPinyin,
+            ChineseCharacters::Simplified,
+        );
+    }
+
+    #[test]
+    fn mandarin_new_branch_defaults_and_existing_branch_reuse() {
+        use ChineseCharacters::*;
+        use MandarinScript::*;
+        use SettingsAction::*;
+        let mut state = initial_mandarin_state();
+        reduce_settings(&mut state, ChangeDialect(Dialect::MandarinTaiwanese));
+        assert_options(&state, HanziWithZhuyin, Traditional);
+        reduce_settings(&mut state, SetChineseCharacters(Simplified));
+        reduce_settings(&mut state, ChangeDialect(Dialect::MandarinPutonghua));
+        assert_options(&state, HanziWithPinyin, Simplified);
+        reduce_settings(&mut state, ChangeDialect(Dialect::MandarinTaiwanese));
+        assert_options(&state, HanziWithZhuyin, Simplified);
+    }
+
+    #[test]
+    fn mandarin_cycle_keeps_same_branch_options() {
+        use ChineseCharacters::*;
+        use MandarinScript::*;
+        use SettingsAction::*;
+        let mut state = UserState::new(Uuid::new_v4());
+        reduce_settings(&mut state, ToggleExperimentalDialects);
+        reduce_settings(&mut state, ChangeLanguage(Language::Mandarin));
+        let id = state.active_branch_id;
+        reduce_settings(&mut state, CycleDialect);
+        assert_eq!(state.active_branch_id, id);
+        assert_eq!(state.active_branch_dialect(), Dialect::MandarinTaiwanese);
+        assert_options(&state, HanziWithPinyin, Simplified);
+    }
 
     #[test]
     fn test_add_learning_items_deduplication() {

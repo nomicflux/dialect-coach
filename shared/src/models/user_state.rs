@@ -763,6 +763,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mandarin_taiwanese_signup_has_zhuyin_and_traditional() {
+        use crate::models::{CefrLevel, ChineseCharacters, LanguageLevel, MandarinScript};
+        let settings = InitialUserSettings {
+            language: Language::Mandarin,
+            dialect: Dialect::MandarinTaiwanese,
+            level: LanguageLevel::Cefr(CefrLevel::B1),
+            gender: UserGender::NonBinary,
+        };
+        let state = UserState::with_initial_settings(Uuid::new_v4(), Some(settings));
+        assert_eq!(state.selected_language, Language::Mandarin);
+        assert_eq!(state.active_branch_dialect(), Dialect::MandarinTaiwanese);
+        let options = &state.active_branch_settings().language_options;
+        assert_eq!(options.mandarin_script, MandarinScript::HanziWithZhuyin);
+        assert_eq!(options.chinese_characters, ChineseCharacters::Traditional);
+    }
+
     fn create_test_mistake() -> Mistake {
         Mistake::new(
             "hablar".to_string(),

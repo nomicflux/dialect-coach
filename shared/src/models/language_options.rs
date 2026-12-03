@@ -73,6 +73,49 @@ impl fmt::Display for PersianScript {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MandarinScript {
+    Pinyin,
+    #[default]
+    HanziWithPinyin,
+    HanziWithZhuyin,
+    Hanzi,
+}
+
+impl fmt::Display for MandarinScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Pinyin => "Pinyin",
+            Self::HanziWithPinyin => "Characters with Pinyin",
+            Self::HanziWithZhuyin => "Characters with Zhuyin",
+            Self::Hanzi => "Characters",
+        };
+        write!(f, "{}", label)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChineseCharacters {
+    #[default]
+    Simplified,
+    Traditional,
+}
+
+impl fmt::Display for ChineseCharacters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}",
+            match self {
+                Self::Simplified => "Simplified",
+                Self::Traditional => "Traditional",
+            }
+        )
+    }
+}
+
 /// Language-specific options enum for type-safe handling
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LanguageOption {
@@ -80,6 +123,7 @@ pub enum LanguageOption {
     Japanese(JapaneseScript),
     Persian(PersianScript),
     TajikCyrillic,
+    Mandarin(MandarinScript, ChineseCharacters),
 }
 
 /// Options container for all language-specific settings
@@ -89,6 +133,10 @@ pub struct LanguageOptions {
     pub japanese_script: JapaneseScript,
     #[serde(default)]
     pub persian_script: PersianScript,
+    #[serde(default)]
+    pub mandarin_script: MandarinScript,
+    #[serde(default)]
+    pub chinese_characters: ChineseCharacters,
 }
 
 impl LanguageOptions {
@@ -99,8 +147,27 @@ impl LanguageOptions {
             (_, Language::Arabic) => Some(LanguageOption::Arabic(self.arabic_script)),
             (_, Language::Japanese) => Some(LanguageOption::Japanese(self.japanese_script)),
             (_, Language::Persian) => Some(LanguageOption::Persian(self.persian_script)),
+            (_, Language::Mandarin) => Some(LanguageOption::Mandarin(
+                self.mandarin_script,
+                self.chinese_characters,
+            )),
             _ => None,
         }
+    }
+
+    pub fn with_dialect_defaults(mut self, dialect: Dialect) -> Self {
+        match dialect {
+            Dialect::MandarinTaiwanese => {
+                self.mandarin_script = MandarinScript::HanziWithZhuyin;
+                self.chinese_characters = ChineseCharacters::Traditional;
+            }
+            Dialect::MandarinPutonghua | Dialect::MandarinBeijing => {
+                self.mandarin_script = MandarinScript::HanziWithPinyin;
+                self.chinese_characters = ChineseCharacters::Simplified;
+            }
+            _ => {}
+        }
+        self
     }
 }
 
@@ -109,12 +176,19 @@ pub fn needs_pronunciation_text(
     dialect: Dialect,
     language_option: &Option<LanguageOption>,
 ) -> bool {
-    match language_option {
-        Some(LanguageOption::Arabic(script)) => arabic_needs_pronunciation(*script),
-        Some(LanguageOption::Japanese(script)) => japanese_needs_pronunciation(*script),
-        Some(LanguageOption::Persian(script)) => persian_needs_pronunciation(*script),
-        Some(LanguageOption::TajikCyrillic) => true,
+    match *language_option {
+        Some(option) => option_needs_pronunciation(option),
         None => has_dialect_pronunciation_guide(dialect),
+    }
+}
+
+fn option_needs_pronunciation(option: LanguageOption) -> bool {
+    match option {
+        LanguageOption::Arabic(script) => arabic_needs_pronunciation(script),
+        LanguageOption::Japanese(script) => japanese_needs_pronunciation(script),
+        LanguageOption::Persian(script) => persian_needs_pronunciation(script),
+        LanguageOption::TajikCyrillic => true,
+        LanguageOption::Mandarin(script, _) => matches!(script, MandarinScript::Hanzi),
     }
 }
 
@@ -151,6 +225,17 @@ fn has_dialect_pronunciation_guide(dialect: Dialect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MANDARIN_SCRIPTS: [MandarinScript; 4] = [
+        MandarinScript::Pinyin,
+        MandarinScript::HanziWithPinyin,
+        MandarinScript::HanziWithZhuyin,
+        MandarinScript::Hanzi,
+    ];
+    const CHARACTER_SETS: [ChineseCharacters; 2] = [
+        ChineseCharacters::Simplified,
+        ChineseCharacters::Traditional,
+    ];
 
     #[test]
     fn test_arabic_script_default() {
@@ -202,6 +287,8 @@ mod tests {
         assert_eq!(opts.arabic_script, ArabicScript::default());
         assert_eq!(opts.japanese_script, JapaneseScript::default());
         assert_eq!(opts.persian_script, PersianScript::default());
+        assert_eq!(opts.mandarin_script, MandarinScript::HanziWithPinyin);
+        assert_eq!(opts.chinese_characters, ChineseCharacters::Simplified);
     }
 
     #[test]
@@ -211,6 +298,8 @@ mod tests {
         assert_eq!(opts.arabic_script, ArabicScript::Ruqa);
         assert_eq!(opts.japanese_script, JapaneseScript::Romaji);
         assert_eq!(opts.persian_script, PersianScript::Naskh);
+        assert_eq!(opts.mandarin_script, MandarinScript::HanziWithPinyin);
+        assert_eq!(opts.chinese_characters, ChineseCharacters::Simplified);
     }
 
     #[test]
@@ -300,6 +389,7 @@ mod tests {
             arabic_script: ArabicScript::Naskh,
             japanese_script: JapaneseScript::Kanji,
             persian_script: PersianScript::Nastaliq,
+            ..LanguageOptions::default()
         };
         assert_eq!(opts.for_dialect(Dialect::SpanishMexican), None);
         assert_eq!(opts.for_dialect(Dialect::TurkishIstanbul), None);
@@ -445,5 +535,88 @@ mod tests {
         assert!(has_dialect_pronunciation_guide(Dialect::FrenchQuebecois));
         assert!(!has_dialect_pronunciation_guide(Dialect::EnglishRP));
         assert!(!has_dialect_pronunciation_guide(Dialect::SpanishCastilian));
+    }
+
+    #[test]
+    fn mandarin_options_saved_names_and_labels() {
+        let names = ["pinyin", "hanzi_with_pinyin", "hanzi_with_zhuyin", "hanzi"];
+        let labels = [
+            "Pinyin",
+            "Characters with Pinyin",
+            "Characters with Zhuyin",
+            "Characters",
+        ];
+        for ((script, name), label) in MANDARIN_SCRIPTS.into_iter().zip(names).zip(labels) {
+            assert_eq!(serde_json::to_value(script).unwrap(), name);
+            assert_eq!(script.to_string(), label);
+        }
+    }
+
+    #[test]
+    fn chinese_character_options_saved_names_and_labels() {
+        for (characters, name, label) in [
+            (ChineseCharacters::Simplified, "simplified", "Simplified"),
+            (ChineseCharacters::Traditional, "traditional", "Traditional"),
+        ] {
+            assert_eq!(serde_json::to_value(characters).unwrap(), name);
+            assert_eq!(characters.to_string(), label);
+        }
+    }
+
+    #[test]
+    fn mandarin_defaults_and_overrides() {
+        let original = LanguageOptions {
+            persian_script: PersianScript::Latin,
+            ..Default::default()
+        };
+        let taiwanese = original
+            .clone()
+            .with_dialect_defaults(Dialect::MandarinTaiwanese);
+        let expected = Some(LanguageOption::Mandarin(
+            MandarinScript::HanziWithZhuyin,
+            ChineseCharacters::Traditional,
+        ));
+        assert_eq!(taiwanese.for_dialect(Dialect::MandarinTaiwanese), expected);
+        assert_eq!(taiwanese.persian_script, PersianScript::Latin);
+        assert_eq!(taiwanese.for_dialect(Dialect::MandarinPutonghua), expected);
+    }
+
+    #[test]
+    fn mandarin_and_other_defaults_preserve_unrelated_options() {
+        let original = LanguageOptions {
+            persian_script: PersianScript::Latin,
+            ..Default::default()
+        };
+        for dialect in [
+            Dialect::MandarinPutonghua,
+            Dialect::MandarinBeijing,
+            Dialect::SpanishMexican,
+        ] {
+            assert_eq!(original.clone().with_dialect_defaults(dialect), original);
+        }
+    }
+
+    #[test]
+    fn mainland_dialects_reset_copied_taiwanese_defaults() {
+        let taiwanese =
+            LanguageOptions::default().with_dialect_defaults(Dialect::MandarinTaiwanese);
+        for dialect in [Dialect::MandarinPutonghua, Dialect::MandarinBeijing] {
+            let options = taiwanese.clone().with_dialect_defaults(dialect);
+            assert_eq!(options.mandarin_script, MandarinScript::HanziWithPinyin);
+            assert_eq!(options.chinese_characters, ChineseCharacters::Simplified);
+        }
+    }
+
+    #[test]
+    fn mandarin_respelling_only_for_plain_hanzi() {
+        for script in MANDARIN_SCRIPTS {
+            for characters in CHARACTER_SETS {
+                let option = Some(LanguageOption::Mandarin(script, characters));
+                assert_eq!(
+                    needs_pronunciation_text(Dialect::MandarinPutonghua, &option),
+                    script == MandarinScript::Hanzi
+                );
+            }
+        }
     }
 }

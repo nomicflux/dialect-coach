@@ -1,14 +1,15 @@
 use crate::app::app_state::SettingsAction;
 use crate::app::app_state::user::UserDomainAction;
 use crate::app::user_state_callbacks::{
-    on_arabic_script_change, on_dialect_change, on_formality_change, on_japanese_script_change,
-    on_language_change, on_language_level_change, on_persian_script_change,
-    on_teaching_mode_change, on_user_gender_change,
+    on_arabic_script_change, on_chinese_characters_change, on_dialect_change, on_formality_change,
+    on_japanese_script_change, on_language_change, on_language_level_change,
+    on_mandarin_script_change, on_persian_script_change, on_teaching_mode_change,
+    on_user_gender_change,
 };
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
-    ArabicScript, Formality, JapaneseScript, Language, LanguageLevel, LanguageOption,
-    PersianScript, TeachingMode, UserGender,
+    ArabicScript, ChineseCharacters, Formality, JapaneseScript, Language, LanguageLevel,
+    LanguageOption, MandarinScript, PersianScript, TeachingMode, UserGender,
 };
 use std::rc::Rc;
 use yew::prelude::*;
@@ -69,6 +70,7 @@ fn render_language_field(user: &UserState, dispatch: Callback<UserDomainAction>)
                 <option value="turkish" selected={user.selected_language == Language::Turkish}>{"Turkish"}</option>
                 <option value="swahili" selected={user.selected_language == Language::Swahili}>{"Kiswahili"}</option>
                 <option value="persian" selected={user.selected_language == Language::Persian}>{"Persian"}</option>
+                <option value="mandarin" selected={user.selected_language == Language::Mandarin}>{"Mandarin Chinese"}</option>
             </select>
         </div>
     }
@@ -251,12 +253,49 @@ fn render_persian_script(user: &UserState, dispatch: Callback<UserDomainAction>)
     }
 }
 
+fn render_mandarin_script(user: &UserState, dispatch: Callback<UserDomainAction>) -> Html {
+    let script = user
+        .active_branch_settings()
+        .language_options
+        .mandarin_script;
+    html! {
+        <div class="panel-field">
+            <label for="mandarin-script-select">{"Script:"}</label>
+            <select id="mandarin-script-select" onchange={on_mandarin_script_change(dispatch)}>
+                <option value="pinyin" selected={script == MandarinScript::Pinyin}>{"Pinyin"}</option>
+                <option value="hanzi_with_pinyin" selected={script == MandarinScript::HanziWithPinyin}>{"Characters with Pinyin"}</option>
+                <option value="hanzi_with_zhuyin" selected={script == MandarinScript::HanziWithZhuyin}>{"Characters with Zhuyin"}</option>
+                <option value="hanzi" selected={script == MandarinScript::Hanzi}>{"Characters"}</option>
+            </select>
+        </div>
+    }
+}
+
+fn render_chinese_characters(user: &UserState, dispatch: Callback<UserDomainAction>) -> Html {
+    let characters = user
+        .active_branch_settings()
+        .language_options
+        .chinese_characters;
+    html! {
+        <div class="panel-field">
+            <label for="chinese-characters-select">{"Characters:"}</label>
+            <select id="chinese-characters-select" onchange={on_chinese_characters_change(dispatch)}>
+                <option value="simplified" selected={characters == ChineseCharacters::Simplified}>{"Simplified"}</option>
+                <option value="traditional" selected={characters == ChineseCharacters::Traditional}>{"Traditional"}</option>
+            </select>
+        </div>
+    }
+}
+
 fn render_display_options(props: &SettingsProps) -> Html {
     let dispatch = props.dispatch.clone();
     let field = match props.user.current_language_option() {
         Some(LanguageOption::Arabic(_)) => render_arabic_script(&props.user, dispatch),
         Some(LanguageOption::Japanese(_)) => render_japanese_script(&props.user, dispatch),
         Some(LanguageOption::Persian(_)) => render_persian_script(&props.user, dispatch),
+        Some(LanguageOption::Mandarin(..)) => {
+            html! {<>{render_mandarin_script(&props.user, dispatch.clone())}{render_chinese_characters(&props.user, dispatch)}</>}
+        }
         Some(LanguageOption::TajikCyrillic) | None => return html! {},
     };
     html! {

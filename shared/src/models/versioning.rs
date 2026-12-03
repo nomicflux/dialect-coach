@@ -21,8 +21,9 @@ pub enum UserStateVersion {
     V6BranchActivities,
     V7TurkishMalaySwahili,
     V8Persian,
-    #[default]
     V9SaveRevision,
+    #[default]
+    V10Mandarin,
 }
 
 pub type UserStateV1 = UserState;
@@ -35,7 +36,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V9SaveRevision;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V10Mandarin;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -121,6 +122,12 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         to: UserStateVersion::V9SaveRevision,
         forward: v8_to_v9_forward,
         backward: v8_to_v9_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V9SaveRevision,
+        to: UserStateVersion::V10Mandarin,
+        forward: v9_to_v10_forward,
+        backward: v9_to_v10_backward,
     },
 ];
 
@@ -625,6 +632,17 @@ fn v8_to_v9_backward(mut data: serde_json::Value) -> serde_json::Value {
     data
 }
 
+fn v9_to_v10_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v9_to_v10_backward(data: serde_json::Value) -> serde_json::Value {
+    let mut data = delete_language_data(data, &[Language::Mandarin]);
+    strip_language_option_field(&mut data, "mandarin_script");
+    strip_language_option_field(&mut data, "chinese_characters");
+    data
+}
+
 fn strip_language_option_field(data: &mut serde_json::Value, field: &str) {
     let branches = data.get_mut("branches").and_then(|v| v.as_array_mut());
     for branch in branches.into_iter().flatten() {
@@ -783,10 +801,7 @@ mod tests {
 
     #[test]
     fn test_user_state_version_default() {
-        assert_eq!(
-            UserStateVersion::default(),
-            UserStateVersion::V9SaveRevision
-        );
+        assert_eq!(UserStateVersion::default(), UserStateVersion::V10Mandarin);
     }
 
     #[test]
@@ -819,7 +834,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V9SaveRevision);
+        assert_eq!(versioned.version, UserStateVersion::V10Mandarin);
         assert_eq!(versioned.data, data);
     }
 
@@ -2093,7 +2108,7 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn test_v8_is_registered_last_with_backward_step() {
+    fn test_v8_is_registered_with_backward_step() {
         let step = USER_STATE_MIGRATIONS
             .iter()
             .find(|m| m.to == UserStateVersion::V8Persian)
@@ -2206,13 +2221,81 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn test_v9_is_registered_last_and_current() {
-        let last = USER_STATE_MIGRATIONS.last().unwrap();
+    fn test_v9_is_registered_before_v10() {
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
         assert_eq!(last.from, UserStateVersion::V8Persian);
-        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
         assert_eq!(last.to, UserStateVersion::V9SaveRevision);
         let data = json!({"x": 1});
         assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn mandarin_backward_removes_data_and_options() {
+        let spanish = branch(SPANISH);
+        let spanish_id = spanish.id;
+        let mut state = state_with(
+            vec![spanish, branch(Dialect::MandarinTaiwanese)],
+            1,
+            Language::Mandarin,
+        );
+        fill_both_languages(&mut state, Language::Mandarin, Dialect::MandarinTaiwanese);
+        let data = v9_to_v10_backward(serde_json::to_value(&state).unwrap());
+        let loaded: UserState = serde_json::from_value(data).unwrap();
+        assert_without(&loaded, &[Language::Mandarin]);
+        assert_eq!(loaded.active_branch_id, spanish_id);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
+    }
+
+    #[test]
+    fn v10_is_registered_last_and_current() {
+        let last = USER_STATE_MIGRATIONS.last().unwrap();
+        assert_eq!(
+            (last.from, last.to),
+            (
+                UserStateVersion::V9SaveRevision,
+                UserStateVersion::V10Mandarin
+            )
+        );
+        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
+        let data = serde_json::json!({"x": 1});
+        assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn v10_backward_strips_both_fields_from_every_kept_branch() {
+        let state = state_with(
+            vec![branch(SPANISH), branch(Dialect::JapaneseTokyo)],
+            0,
+            Language::Spanish,
+        );
+        let backward = v9_to_v10_backward(serde_json::to_value(state).unwrap());
+        for branch in backward["branches"].as_array().unwrap() {
+            let options = branch.pointer("/settings/language_options").unwrap();
+            assert!(options.get("mandarin_script").is_none());
+            assert!(options.get("chinese_characters").is_none());
+            assert!(options.get("arabic_script").is_some());
+        }
+    }
+
+    #[test]
+    fn v9_account_loads_with_mandarin_defaults() {
+        let state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        let mut data = serde_json::to_value(&state).unwrap();
+        strip_language_option_field(&mut data, "mandarin_script");
+        strip_language_option_field(&mut data, "chinese_characters");
+        let loaded = migrate_user_state_to_current(UserStateVersion::V9SaveRevision, data).unwrap();
+        let options = &loaded.branches[0].settings.language_options;
+        assert_eq!(
+            options.mandarin_script,
+            crate::models::MandarinScript::HanziWithPinyin
+        );
+        assert_eq!(
+            options.chinese_characters,
+            crate::models::ChineseCharacters::Simplified
+        );
     }
 
     #[test]

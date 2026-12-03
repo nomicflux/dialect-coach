@@ -514,6 +514,7 @@ mod tests {
         assert!(stable.contains(&Language::Arabic));
         assert!(!stable.contains(&Language::Japanese));
         assert!(!stable.contains(&Language::Persian));
+        assert!(!stable.contains(&Language::Mandarin));
         assert_eq!(visible_languages(true), Language::all());
     }
 
@@ -528,6 +529,11 @@ mod tests {
         assert_eq!(
             visible_dialects(Some(Language::Spanish), false),
             vec![Dialect::SpanishArgentinian]
+        );
+        assert!(visible_dialects(Some(Language::Mandarin), false).is_empty());
+        assert_eq!(
+            visible_dialects(Some(Language::Mandarin), true),
+            Dialect::all_dialects_for_language(Language::Mandarin)
         );
     }
 

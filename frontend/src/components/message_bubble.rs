@@ -1,6 +1,8 @@
 use super::ruby_text::render_text_with_ruby;
 use dialect_coach_shared::models::dialect::dialect_features;
-use dialect_coach_shared::models::{ArabicScript, Dialect, LanguageOption, Message, PersianScript};
+use dialect_coach_shared::models::{
+    ArabicScript, ChineseCharacters, Dialect, LanguageOption, Message, PersianScript,
+};
 use uuid::Uuid;
 use yew::prelude::*;
 
@@ -61,8 +63,12 @@ fn get_css_classes(is_own: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn language_code(dialect: Dialect) -> &'static str {
-    dialect.lang_code()
+fn language_code(dialect: Dialect, option: &Option<LanguageOption>) -> &'static str {
+    match option {
+        Some(LanguageOption::Mandarin(_, ChineseCharacters::Simplified)) => "zh-Hans",
+        Some(LanguageOption::Mandarin(_, ChineseCharacters::Traditional)) => "zh-Hant",
+        _ => dialect.lang_code(),
+    }
 }
 
 pub(super) fn font_class(lang_option: &Option<LanguageOption>) -> &'static str {
@@ -135,7 +141,7 @@ fn render_bot_header(props: &MessageBubbleProps) -> Html {
 }
 
 fn render_bubble(props: &MessageBubbleProps, bubble_class: &str) -> Html {
-    let lang = language_code(props.message.metadata.dialect);
+    let lang = language_code(props.message.metadata.dialect, &props.language_option);
     html! {
         <div class={bubble_class.to_string()}>
             {render_delete_button(&props.on_delete, props.message.id)}
@@ -192,12 +198,24 @@ mod tests {
     #[test]
     fn language_code_is_the_dialect_lang_code() {
         for dialect in Dialect::all() {
-            assert_eq!(language_code(dialect), dialect.lang_code());
+            assert_eq!(language_code(dialect, &None), dialect.lang_code());
         }
-        assert_eq!(language_code(Dialect::PersianTajik), "tg");
-        assert_eq!(language_code(Dialect::PersianTehrani), "fa");
-        assert_eq!(language_code(Dialect::SwahiliNairobi), "sw");
-        assert_eq!(language_code(Dialect::SpanishMexican), "es");
+        assert_eq!(language_code(Dialect::PersianTajik, &None), "tg");
+        assert_eq!(language_code(Dialect::PersianTehrani, &None), "fa");
+        assert_eq!(language_code(Dialect::SwahiliNairobi, &None), "sw");
+        assert_eq!(language_code(Dialect::SpanishMexican, &None), "es");
+    }
+
+    #[test]
+    fn mandarin_language_code_follows_characters() {
+        use dialect_coach_shared::models::MandarinScript;
+        for (characters, expected) in [
+            (ChineseCharacters::Simplified, "zh-Hans"),
+            (ChineseCharacters::Traditional, "zh-Hant"),
+        ] {
+            let option = Some(LanguageOption::Mandarin(MandarinScript::Hanzi, characters));
+            assert_eq!(language_code(Dialect::MandarinTaiwanese, &option), expected);
+        }
     }
 
     #[test]

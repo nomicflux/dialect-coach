@@ -15,6 +15,7 @@ pub enum Language {
     Turkish,
     Swahili,
     Persian,
+    Mandarin,
 }
 
 impl Language {
@@ -30,6 +31,7 @@ impl Language {
             Language::Turkish,
             Language::Swahili,
             Language::Persian,
+            Language::Mandarin,
         ]
     }
 
@@ -45,6 +47,7 @@ impl Language {
             Language::Turkish => "tr",
             Language::Swahili => "sw",
             Language::Persian => "fa",
+            Language::Mandarin => "zh",
         }
     }
 
@@ -60,6 +63,7 @@ impl Language {
             Language::Turkish => "Turkish",
             Language::Swahili => "Kiswahili",
             Language::Persian => "Persian",
+            Language::Mandarin => "Mandarin Chinese",
         }
     }
 
@@ -90,12 +94,13 @@ mod tests {
         assert_eq!(Language::Turkish.code(), "tr");
         assert_eq!(Language::Swahili.code(), "sw");
         assert_eq!(Language::Persian.code(), "fa");
+        assert_eq!(Language::Mandarin.code(), "zh");
     }
 
     #[test]
     fn test_all_languages() {
         let languages = Language::all();
-        assert_eq!(languages.len(), 9);
+        assert_eq!(languages.len(), 10);
         assert!(languages.contains(&Language::Spanish));
         assert!(languages.contains(&Language::Arabic));
         assert!(languages.contains(&Language::French));
@@ -105,6 +110,7 @@ mod tests {
         assert!(languages.contains(&Language::Turkish));
         assert!(languages.contains(&Language::Swahili));
         assert!(languages.contains(&Language::Persian));
+        assert!(languages.contains(&Language::Mandarin));
     }
 
     #[test]
@@ -113,6 +119,7 @@ mod tests {
         assert_eq!(Language::Turkish.name(), "Turkish");
         assert_eq!(Language::Swahili.name(), "Kiswahili");
         assert_eq!(Language::Persian.name(), "Persian");
+        assert_eq!(Language::Mandarin.name(), "Mandarin Chinese");
     }
 
     #[test]
@@ -126,5 +133,6 @@ mod tests {
         assert_eq!(Language::Turkish.language_family(), Language::Turkish);
         assert_eq!(Language::Swahili.language_family(), Language::Swahili);
         assert_eq!(Language::Persian.language_family(), Language::Persian);
+        assert_eq!(Language::Mandarin.language_family(), Language::Mandarin);
     }
 }

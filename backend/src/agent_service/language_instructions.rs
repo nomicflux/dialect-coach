@@ -1,12 +1,20 @@
-use dialect_coach_shared::models::{ArabicScript, JapaneseScript, LanguageOption, PersianScript};
+use dialect_coach_shared::models::{
+    ArabicScript, ChineseCharacters, JapaneseScript, LanguageOption, MandarinScript, PersianScript,
+};
 
 pub fn build_language_instruction(language_option: &Option<LanguageOption>) -> String {
-    match language_option {
-        None => String::new(),
-        Some(LanguageOption::Arabic(script)) => arabic_instruction(*script),
-        Some(LanguageOption::Japanese(script)) => japanese_instruction(*script),
-        Some(LanguageOption::Persian(script)) => persian_instruction(*script),
-        Some(LanguageOption::TajikCyrillic) => TAJIK_INSTRUCTION.to_string(),
+    language_option
+        .map(language_instruction)
+        .unwrap_or_default()
+}
+
+fn language_instruction(option: LanguageOption) -> String {
+    match option {
+        LanguageOption::Arabic(script) => arabic_instruction(script),
+        LanguageOption::Japanese(script) => japanese_instruction(script),
+        LanguageOption::Persian(script) => persian_instruction(script),
+        LanguageOption::TajikCyrillic => TAJIK_INSTRUCTION.to_string(),
+        LanguageOption::Mandarin(script, characters) => mandarin_instruction(script, characters),
     }
 }
 
@@ -42,9 +50,59 @@ fn persian_instruction(script: PersianScript) -> String {
     .to_string()
 }
 
+fn mandarin_instruction(script: MandarinScript, characters: ChineseCharacters) -> String {
+    let chars = match characters {
+        ChineseCharacters::Simplified => "Simplified Chinese characters",
+        ChineseCharacters::Traditional => "Traditional Chinese characters",
+    };
+    let instruction = match script {
+        MandarinScript::Pinyin => "You must respond using Hanyu Pinyin with tone marks only. Do not use Chinese characters.".to_string(),
+        MandarinScript::HanziWithPinyin => format!("You must respond using {chars} with pinyin. Wrap each Chinese character in its own ruby tag with its tone-marked Hanyu Pinyin reading. NEVER wrap punctuation, Latin letters or numbers. Example: <ruby>你<rt>nǐ</rt></ruby><ruby>好<rt>hǎo</rt></ruby>"),
+        MandarinScript::HanziWithZhuyin => format!("You must respond using {chars} with Zhuyin (Bopomofo). Wrap each Chinese character in its own ruby tag with its Zhuyin reading, including tone marks. NEVER wrap punctuation, Latin letters or numbers. Example: <ruby>你<rt>ㄋㄧˇ</rt></ruby><ruby>好<rt>ㄏㄠˇ</rt></ruby>"),
+        MandarinScript::Hanzi => format!("You must respond using {chars} without annotations."),
+    };
+    if script == MandarinScript::Pinyin {
+        instruction
+    } else {
+        format!(
+            "{instruction} The learner's {chars} setting overrides the dialect's customary writing and prior messages. Use only {chars} throughout the response; check every Chinese character before output."
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const CHARACTER_LABELS: [(ChineseCharacters, &str); 2] = [
+        (
+            ChineseCharacters::Simplified,
+            "Simplified Chinese characters",
+        ),
+        (
+            ChineseCharacters::Traditional,
+            "Traditional Chinese characters",
+        ),
+    ];
+
+    #[test]
+    fn mandarin_instructions_all_scripts_and_characters() {
+        for (characters, chars) in CHARACTER_LABELS {
+            for (script, expected) in [
+                (MandarinScript::Pinyin, "You must respond using Hanyu Pinyin with tone marks only. Do not use Chinese characters.".to_string()),
+                (MandarinScript::HanziWithPinyin, format!("You must respond using {chars} with pinyin. Wrap each Chinese character in its own ruby tag with its tone-marked Hanyu Pinyin reading. NEVER wrap punctuation, Latin letters or numbers. Example: <ruby>你<rt>nǐ</rt></ruby><ruby>好<rt>hǎo</rt></ruby>")),
+                (MandarinScript::HanziWithZhuyin, format!("You must respond using {chars} with Zhuyin (Bopomofo). Wrap each Chinese character in its own ruby tag with its Zhuyin reading, including tone marks. NEVER wrap punctuation, Latin letters or numbers. Example: <ruby>你<rt>ㄋㄧˇ</rt></ruby><ruby>好<rt>ㄏㄠˇ</rt></ruby>")),
+                (MandarinScript::Hanzi, format!("You must respond using {chars} without annotations.")),
+            ] {
+                let expected = if script == MandarinScript::Pinyin {
+                    expected
+                } else {
+                    format!("{expected} The learner's {chars} setting overrides the dialect's customary writing and prior messages. Use only {chars} throughout the response; check every Chinese character before output.")
+                };
+                assert_eq!(mandarin_instruction(script, characters), expected);
+                assert_eq!(build_language_instruction(&Some(LanguageOption::Mandarin(script, characters))), expected);
+            }
+        }
+    }
 
     #[test]
     fn test_arabic_instruction_matches_dispatcher() {

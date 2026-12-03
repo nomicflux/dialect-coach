@@ -30,7 +30,7 @@ impl BranchSettings {
             formality: Formality::Informal,
             teaching_mode: TeachingMode::Immersive,
             language_level: LanguageLevel::default_for_language(dialect.language()),
-            language_options: LanguageOptions::default(),
+            language_options: LanguageOptions::default().with_dialect_defaults(dialect),
         }
     }
 }
@@ -176,6 +176,17 @@ mod tests {
     fn test_branch_settings_for_dialect() {
         let settings = BranchSettings::for_dialect(Dialect::JapaneseTokyo);
         assert!(matches!(settings.language_level, LanguageLevel::Jlpt(_)));
+    }
+
+    #[test]
+    fn mandarin_branch_settings_follow_dialect() {
+        use crate::models::{ChineseCharacters, MandarinScript};
+        let taiwan = BranchSettings::for_dialect(Dialect::MandarinTaiwanese).language_options;
+        assert_eq!(taiwan.mandarin_script, MandarinScript::HanziWithZhuyin);
+        assert_eq!(taiwan.chinese_characters, ChineseCharacters::Traditional);
+        let mainland = BranchSettings::for_dialect(Dialect::MandarinPutonghua).language_options;
+        assert_eq!(mainland.mandarin_script, MandarinScript::HanziWithPinyin);
+        assert_eq!(mainland.chinese_characters, ChineseCharacters::Simplified);
     }
 
     #[test]

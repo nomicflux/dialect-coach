@@ -689,6 +689,18 @@ rt {
   font-size: 0.5em;
 }
 
+.message-content:lang(zh) {
+  line-height: 1.8;
+}
+
+.message-content:lang(zh) ruby {
+  margin-inline: 0.15em;
+}
+
+.message-content:lang(zh) rt {
+  font-size: 0.7em;
+}
+
 /* Message action buttons */
 .message-actions {
   display: flex;

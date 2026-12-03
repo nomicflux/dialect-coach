@@ -102,6 +102,7 @@ fn pronunciation_instructions(
         Some(LanguageOption::Arabic(_)) => build_arabic_pronunciation_system(dialect.name()),
         Some(LanguageOption::Japanese(_)) => build_japanese_pronunciation_system(dialect.name()),
         Some(LanguageOption::Persian(_)) => build_persian_pronunciation_system(dialect.name()),
+        Some(LanguageOption::Mandarin(..)) => build_mandarin_pronunciation_system(dialect.name()),
         Some(LanguageOption::TajikCyrillic) => {
             build_respelling_pronunciation_system(dialect.name())
         }
@@ -190,6 +191,18 @@ Rewrite the text as it is actually pronounced in {dialect_name}, in Perso-Arabic
 - Spell spoken forms where {dialect_name} pronunciation differs from the written form (e.g. in Tehrani Persian خانه → خونه, نمی‌دانم → نمی‌دونم, است → ـه)
 - The diacritics MUST reflect {dialect_name} pronunciation
 - The output must sound like natural {dialect_name} when read aloud"#
+    )
+}
+
+fn build_mandarin_pronunciation_system(dialect_name: &str) -> String {
+    format!(
+        r#"# TASK
+Add pinyin ruby tags to every Chinese character (e.g. <ruby>你<rt>nǐ</rt></ruby><ruby>好<rt>hǎo</rt></ruby>) so TTS can pronounce them correctly.
+
+# CRITICAL RULES
+- The pinyin MUST reflect {dialect_name} pronunciation, with tone marks
+- Use dialect-specific readings (e.g. erhua in Beijing Mandarin; Taiwanese readings such as 垃圾 lèsè)
+- Keep the characters exactly as given"#
     )
 }
 
@@ -391,6 +404,27 @@ mod tests {
         let content = build_pronunciation_system_content(Dialect::PersianTajik, &opt);
         assert!(content.contains("actual Tajik pronunciation"));
         assert!(content.contains("tu-ra didam"));
+    }
+
+    #[test]
+    fn mandarin_respelling_text_and_dispatch() {
+        let expected = "# TASK\nAdd pinyin ruby tags to every Chinese character (e.g. <ruby>你<rt>nǐ</rt></ruby><ruby>好<rt>hǎo</rt></ruby>) so TTS can pronounce them correctly.\n\n# CRITICAL RULES\n- The pinyin MUST reflect Taiwanese Mandarin pronunciation, with tone marks\n- Use dialect-specific readings (e.g. erhua in Beijing Mandarin; Taiwanese readings such as 垃圾 lèsè)\n- Keep the characters exactly as given";
+        assert_eq!(
+            build_mandarin_pronunciation_system("Taiwanese Mandarin"),
+            expected
+        );
+        let option = Some(LanguageOption::Mandarin(
+            dialect_coach_shared::models::MandarinScript::Hanzi,
+            dialect_coach_shared::models::ChineseCharacters::Traditional,
+        ));
+        assert_eq!(
+            pronunciation_instructions(Dialect::MandarinTaiwanese, &option),
+            expected
+        );
+        assert!(
+            build_pronunciation_system_content(Dialect::MandarinTaiwanese, &option)
+                .contains(expected)
+        );
     }
 
     #[test]

@@ -103,6 +103,13 @@ pub enum Dialect {
     PersianDari,
     #[serde(rename = "persian_tajik")]
     PersianTajik,
+
+    #[serde(rename = "mandarin_putonghua")]
+    MandarinPutonghua,
+    #[serde(rename = "mandarin_taiwanese")]
+    MandarinTaiwanese,
+    #[serde(rename = "mandarin_beijing")]
+    MandarinBeijing,
 }
 
 type DialectEntry = (Dialect, &'static str, &'static str);
@@ -273,6 +280,24 @@ const PERSIAN_DIALECTS: [DialectEntry; 3] = [
     (Dialect::PersianTajik, "persian_tajik", "Tajik"),
 ];
 
+const MANDARIN_DIALECTS: [DialectEntry; 3] = [
+    (
+        Dialect::MandarinPutonghua,
+        "mandarin_putonghua",
+        "Putonghua (Standard Mandarin)",
+    ),
+    (
+        Dialect::MandarinTaiwanese,
+        "mandarin_taiwanese",
+        "Taiwanese Mandarin",
+    ),
+    (
+        Dialect::MandarinBeijing,
+        "mandarin_beijing",
+        "Beijing Mandarin",
+    ),
+];
+
 fn dialect_entries(language: Language) -> &'static [DialectEntry] {
     match language {
         Language::Spanish => &SPANISH_DIALECTS,
@@ -284,6 +309,7 @@ fn dialect_entries(language: Language) -> &'static [DialectEntry] {
         Language::Turkish => &TURKISH_DIALECTS,
         Language::Swahili => &SWAHILI_DIALECTS,
         Language::Persian => &PERSIAN_DIALECTS,
+        Language::Mandarin => &MANDARIN_DIALECTS,
     }
 }
 
@@ -810,7 +836,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 9] = [
+    const NEW_DIALECTS: [Dialect; 12] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
@@ -820,6 +846,9 @@ mod tests {
         Dialect::PersianTehrani,
         Dialect::PersianDari,
         Dialect::PersianTajik,
+        Dialect::MandarinPutonghua,
+        Dialect::MandarinTaiwanese,
+        Dialect::MandarinBeijing,
     ];
 
     #[test]
@@ -851,7 +880,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECT_FACTS: [(Language, &str, &str); 9] = [
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 12] = [
         (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
         (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
         (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
@@ -865,6 +894,17 @@ mod tests {
         (Language::Persian, "persian_tehrani", "Tehrani Persian"),
         (Language::Persian, "persian_dari", "Dari (Kabuli)"),
         (Language::Persian, "persian_tajik", "Tajik"),
+        (
+            Language::Mandarin,
+            "mandarin_putonghua",
+            "Putonghua (Standard Mandarin)",
+        ),
+        (
+            Language::Mandarin,
+            "mandarin_taiwanese",
+            "Taiwanese Mandarin",
+        ),
+        (Language::Mandarin, "mandarin_beijing", "Beijing Mandarin"),
     ];
 
     #[test]
@@ -874,6 +914,18 @@ mod tests {
             assert_eq!(dialect.id(), id);
             assert_eq!(dialect.name(), name);
         }
+    }
+
+    #[test]
+    fn test_all_mandarin_dialects() {
+        assert_eq!(
+            Dialect::all_dialects_for_language(Language::Mandarin),
+            vec![
+                Dialect::MandarinPutonghua,
+                Dialect::MandarinTaiwanese,
+                Dialect::MandarinBeijing
+            ]
+        );
     }
 
     #[test]
