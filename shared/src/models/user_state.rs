@@ -11,10 +11,11 @@ use super::{
     UsageStats,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum UserGender {
     Male,
     Female,
+    #[default]
     NonBinary,
 }
 
@@ -208,7 +209,7 @@ impl DialectLevel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UserState {
     pub user_id: Uuid,
     pub learning_items: Arc<Vec<LearningItem>>,
@@ -224,6 +225,55 @@ pub struct UserState {
     pub show_experimental_dialects: bool,
     #[serde(default)]
     pub is_admin: bool,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub revised_by: Option<Uuid>,
+    #[serde(default)]
+    pub revised_seq: u64,
+    #[serde(default)]
+    pub save_sequences: std::collections::BTreeMap<Uuid, u64>,
+}
+
+/// Who is saving and what they claim: the saving tab, the pages whose saves of the
+/// kept changes may have landed unseen, and the tab's save counter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveGuard {
+    pub tab: Uuid,
+    pub restores: Vec<Uuid>,
+    pub seq: u64,
+}
+
+pub fn accepts_save(stored: Option<&UserState>, base: u64, guard: &SaveGuard) -> bool {
+    let Some(stored) = stored else {
+        return true;
+    };
+    let by_this_page = stored.revised_by == Some(guard.tab);
+    let latest = stored
+        .save_sequences
+        .get(&guard.tab)
+        .copied()
+        .or_else(|| by_this_page.then_some(stored.revised_seq));
+    if latest.is_some_and(|seq| guard.seq <= seq) {
+        return false;
+    }
+    let by_restored_page = stored
+        .revised_by
+        .is_some_and(|page| guard.restores.contains(&page));
+    base == stored.revision || by_this_page || by_restored_page
+}
+
+/// Whether `incoming` is the stored copy again, ignoring who revised it and the usage counters.
+pub fn is_unchanged(stored: &UserState, incoming: &UserState) -> bool {
+    let normalized = UserState {
+        revision: stored.revision,
+        revised_by: stored.revised_by,
+        revised_seq: stored.revised_seq,
+        save_sequences: stored.save_sequences.clone(),
+        usage_stats: stored.usage_stats.clone(),
+        ..incoming.clone()
+    };
+    normalized == *stored
 }
 
 impl UserState {
@@ -311,42 +361,39 @@ impl UserState {
         result.or_else(|| dialects.first().map(|d| d.dialect))
     }
 
+    fn initial_choices(
+        initial_settings: Option<InitialUserSettings>,
+    ) -> (Language, Dialect, UserGender, LanguageLevel) {
+        match initial_settings {
+            Some(s) => (s.language, s.dialect, s.gender, s.level),
+            None => {
+                let lang = Language::default();
+                let dial = Self::default_dialect_for_language(lang, false)
+                    .expect("Spanish language must have available dialects");
+                (lang, dial, UserGender::default(), LanguageLevel::default())
+            }
+        }
+    }
+
+    fn first_branch(dialect: Dialect, level: LanguageLevel) -> ConversationBranch {
+        let mut settings = BranchSettings::for_dialect(dialect);
+        settings.language_level = level;
+        ConversationBranch::new(None, None, None, dialect, vec![], None, settings)
+    }
+
     pub fn with_initial_settings(
         user_id: Uuid,
         initial_settings: Option<InitialUserSettings>,
     ) -> Self {
-        let show_experimental_dialects = false;
-
-        let (language, dialect, gender, level) = match initial_settings {
-            Some(s) => (s.language, s.dialect, s.gender, s.level),
-            None => {
-                let lang = Language::Spanish;
-                let dial = Self::default_dialect_for_language(lang, show_experimental_dialects)
-                    .expect("Spanish language must have available dialects");
-                (lang, dial, UserGender::NonBinary, LanguageLevel::default())
-            }
-        };
-
-        let mut settings = BranchSettings::for_dialect(dialect);
-        settings.language_level = level;
-        let initial_branch =
-            ConversationBranch::new(None, None, None, dialect, vec![], None, settings);
-        let initial_branch_id = initial_branch.id;
-
+        let (language, dialect, gender, level) = Self::initial_choices(initial_settings);
+        let branch = Self::first_branch(dialect, level);
         Self {
             user_id,
-            learning_items: Arc::new(Vec::new()),
-            conversation_history: Arc::new(Vec::new()),
-            tts_enabled: false,
             selected_language: language,
             user_gender: gender,
-            active_branch_id: initial_branch_id,
-            branches: Arc::new(vec![initial_branch]),
-            learning_goals: Arc::new(Vec::new()),
-            language_plans: Arc::new(Vec::new()),
-            usage_stats: UsageStats::default(),
-            show_experimental_dialects,
-            is_admin: false,
+            active_branch_id: branch.id,
+            branches: Arc::new(vec![branch]),
+            ..Self::default()
         }
     }
 
@@ -379,32 +426,35 @@ impl UserState {
     }
 
     pub fn build_action_context(&self, context_messages: Vec<Message>) -> ConversationContext {
-        let dialect = self.active_branch_dialect();
-        let settings = self.active_branch_settings();
-        let past_items = self.get_past_learning_items(&dialect);
+        let past = self.get_past_learning_items(&self.active_branch_dialect());
+        self.context_for(past, context_messages)
+    }
+
+    fn context_for(&self, past: PastLearningItems, messages: Vec<Message>) -> ConversationContext {
         ConversationContext {
             branch_id: Some(self.active_branch_id),
-            activity: self.activity_context(self.active_branch_id, &context_messages),
+            activity: self.activity_context(self.active_branch_id, &messages),
             active_plan: self.active_plan(),
-            learning_goals: self
-                .get_learning_goals_for_dialect(&dialect)
-                .into_iter()
-                .cloned()
-                .collect(),
-            past_mistakes: past_items.mistakes,
-            past_explained: past_items.explained,
-            past_translated: past_items.translated,
-            past_exploratory: past_items.exploratory,
+            learning_goals: self.active_goals(),
+            past_mistakes: past.mistakes,
+            past_explained: past.explained,
+            past_translated: past.translated,
+            past_exploratory: past.exploratory,
             user_gender: self.user_gender,
-            language_option: settings
-                .language_options
-                .for_language(self.selected_language),
-            dialect,
-            formality: settings.formality,
-            teaching_mode: settings.teaching_mode,
-            language_level: settings.language_level,
-            context_messages,
+            language_option: self.current_language_option(),
+            dialect: self.active_branch_dialect(),
+            formality: self.active_branch_settings().formality,
+            teaching_mode: self.active_branch_settings().teaching_mode,
+            language_level: self.active_branch_settings().language_level,
+            context_messages: messages,
         }
+    }
+
+    fn active_goals(&self) -> Vec<LearningGoal> {
+        self.get_learning_goals_for_dialect(&self.active_branch_dialect())
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     pub fn create_user_msg(&self, session_id: Uuid, content: &str) -> Message {
@@ -418,7 +468,7 @@ impl UserState {
     pub fn current_language_option(&self) -> Option<LanguageOption> {
         self.active_branch_settings()
             .language_options
-            .for_language(self.selected_language)
+            .for_dialect(self.current_dialect())
     }
 
     pub fn current_language_level(&self) -> LanguageLevel {
@@ -1049,20 +1099,28 @@ mod tests {
         }
     }
 
+    fn set_active_branch(
+        state: &mut UserState,
+        update: impl FnOnce(&mut crate::models::ConversationBranch),
+    ) {
+        let active = state.active_branch_id;
+        let branch = std::sync::Arc::make_mut(&mut state.branches)
+            .iter_mut()
+            .find(|b| b.id == active)
+            .unwrap();
+        update(branch);
+    }
+
     #[test]
     fn test_current_language_option_with_arabic() {
         use crate::models::language_options::{ArabicScript, LanguageOption};
-        use std::sync::Arc;
 
         let mut state = create_test_user_state();
         state.selected_language = Language::Arabic;
-        // Set language options on the active branch
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
+        set_active_branch(&mut state, |branch| {
+            branch.dialect = Dialect::ArabicEgyptian;
             branch.settings.language_options.arabic_script = ArabicScript::Ruqa;
-        }
+        });
 
         let option = state.current_language_option();
         assert_eq!(option, Some(LanguageOption::Arabic(ArabicScript::Ruqa)));
@@ -1071,23 +1129,106 @@ mod tests {
     #[test]
     fn test_current_language_option_with_japanese() {
         use crate::models::language_options::{JapaneseScript, LanguageOption};
-        use std::sync::Arc;
 
         let mut state = create_test_user_state();
         state.selected_language = Language::Japanese;
-        // Set language options on the active branch
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
+        set_active_branch(&mut state, |branch| {
+            branch.dialect = Dialect::JapaneseTokyo;
             branch.settings.language_options.japanese_script = JapaneseScript::Romaji;
-        }
+        });
 
         let option = state.current_language_option();
+        let expected = LanguageOption::Japanese(JapaneseScript::Romaji);
+        assert_eq!(option, Some(expected));
+    }
+
+    #[test]
+    fn test_current_language_option_follows_active_branch_dialect_not_selected_language() {
+        use crate::models::language_options::{JapaneseScript, LanguageOption};
+
+        let mut state = create_test_user_state();
+        state.selected_language = Language::Arabic;
+        set_active_branch(&mut state, |branch| branch.dialect = Dialect::JapaneseTokyo);
+
         assert_eq!(
-            option,
-            Some(LanguageOption::Japanese(JapaneseScript::Romaji))
+            state.current_language_option(),
+            Some(LanguageOption::Japanese(JapaneseScript::default()))
         );
+    }
+
+    #[test]
+    fn test_current_language_option_persian_and_tajik() {
+        use crate::models::language_options::{LanguageOption, PersianScript};
+
+        let mut state = create_test_user_state();
+        state.selected_language = Language::Persian;
+        set_active_branch(&mut state, |branch| {
+            branch.dialect = Dialect::PersianTehrani;
+            branch.settings.language_options.persian_script = PersianScript::Nastaliq;
+        });
+        let expected = LanguageOption::Persian(PersianScript::Nastaliq);
+        assert_eq!(state.current_language_option(), Some(expected));
+
+        set_active_branch(&mut state, |branch| branch.dialect = Dialect::PersianTajik);
+        let expected = LanguageOption::TajikCyrillic;
+        assert_eq!(state.current_language_option(), Some(expected));
+    }
+
+    fn goal_for(dialect: Dialect, text: &str) -> crate::models::LearningGoal {
+        crate::models::LearningGoal {
+            completed: None,
+            goal: text.to_string(),
+            dialect,
+        }
+    }
+
+    #[test]
+    fn test_active_goals_returns_only_the_active_dialects_goals() {
+        let mut state = create_test_user_state();
+        let active = state.active_branch_dialect();
+        let other = Dialect::JapaneseTokyo;
+        state.learning_goals =
+            std::sync::Arc::new(vec![goal_for(active, "mine"), goal_for(other, "theirs")]);
+
+        let goals = state.active_goals();
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].goal, "mine");
+    }
+
+    #[test]
+    fn test_context_for_carries_the_active_branch_dialect_and_settings() {
+        use crate::models::language_options::{JapaneseScript, LanguageOption};
+
+        let mut state = create_test_user_state();
+        set_active_branch(&mut state, |branch| {
+            branch.dialect = Dialect::JapaneseTokyo;
+            branch.settings.language_options.japanese_script = JapaneseScript::Romaji;
+            branch.settings.formality = Formality::Slang;
+        });
+
+        let context = state.context_for(super::PastLearningItems::default(), vec![]);
+        assert_eq!(context.dialect, Dialect::JapaneseTokyo);
+        assert_eq!(context.formality, Formality::Slang);
+        assert_eq!(context.branch_id, Some(state.active_branch_id));
+        let expected = LanguageOption::Japanese(JapaneseScript::Romaji);
+        assert_eq!(context.language_option, Some(expected));
+    }
+
+    #[test]
+    fn test_context_for_carries_past_items_goals_and_messages() {
+        let mut state = create_test_user_state();
+        let dialect = state.active_branch_dialect();
+        state.learning_goals = std::sync::Arc::new(vec![goal_for(dialect, "talk")]);
+        let past = super::PastLearningItems {
+            mistakes: vec![create_test_mistake()],
+            ..super::PastLearningItems::default()
+        };
+
+        let message = state.create_user_msg(Uuid::new_v4(), "hola");
+        let context = state.context_for(past, vec![message.clone()]);
+        assert_eq!(context.past_mistakes.len(), 1);
+        assert_eq!(context.learning_goals[0].goal, "talk");
+        assert_eq!(context.context_messages, vec![message]);
     }
 
     #[test]
@@ -1284,4 +1425,215 @@ fn test_default_dialect_fallback_safety() {
         Language::Japanese,
         "Fallback logic leaked to different language!"
     );
+}
+
+#[cfg(test)]
+mod save_guard_tests {
+    use super::{SaveGuard, UserState, accepts_save, is_unchanged};
+    use crate::models::AgentUsage;
+    use uuid::Uuid;
+
+    fn stored_by(page: Option<Uuid>, revision: u64, seq: u64) -> UserState {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.revision = revision;
+        state.revised_by = page;
+        state.revised_seq = seq;
+        state
+    }
+
+    fn guard(tab: Uuid, restores: &[Uuid], seq: u64) -> SaveGuard {
+        SaveGuard {
+            tab,
+            restores: restores.to_vec(),
+            seq,
+        }
+    }
+
+    #[test]
+    fn test_accepts_save_when_nothing_is_stored() {
+        assert!(accepts_save(None, 7, &guard(Uuid::new_v4(), &[], 1)));
+    }
+
+    #[test]
+    fn test_accepts_save_built_on_the_stored_revision() {
+        let stored = stored_by(Some(Uuid::new_v4()), 3, 9);
+        assert!(accepts_save(
+            Some(&stored),
+            3,
+            &guard(Uuid::new_v4(), &[], 1)
+        ));
+    }
+
+    #[test]
+    fn test_accepts_a_newer_save_from_the_tab_that_wrote_the_stored_copy() {
+        let tab = Uuid::new_v4();
+        assert!(accepts_save(
+            Some(&stored_by(Some(tab), 5, 2)),
+            2,
+            &guard(tab, &[], 3)
+        ));
+    }
+
+    #[test]
+    fn test_refuses_an_older_save_from_the_same_page_after_a_newer_one() {
+        let tab = Uuid::new_v4();
+        assert!(!accepts_save(
+            Some(&stored_by(Some(tab), 5, 4)),
+            2,
+            &guard(tab, &[], 3)
+        ));
+        assert!(!accepts_save(
+            Some(&stored_by(Some(tab), 5, 4)),
+            2,
+            &guard(tab, &[], 4)
+        ));
+    }
+
+    #[test]
+    fn test_refuses_save_built_on_an_older_revision_by_another_tab() {
+        let stored = stored_by(Some(Uuid::new_v4()), 5, 0);
+        let other = guard(Uuid::new_v4(), &[], 1);
+        assert!(!accepts_save(Some(&stored), 4, &other));
+        assert!(!accepts_save(Some(&stored_by(None, 5, 0)), 4, &other));
+    }
+
+    #[test]
+    fn test_accepts_restored_copy_when_its_page_was_the_last_writer() {
+        let page = Uuid::new_v4();
+        let stored = stored_by(Some(page), 5, 40);
+        assert!(accepts_save(
+            Some(&stored),
+            2,
+            &guard(Uuid::new_v4(), &[page], 1)
+        ));
+    }
+
+    #[test]
+    fn test_accepts_a_double_reload_naming_both_pages() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let lineage = guard(Uuid::new_v4(), &[first, second], 1);
+        assert!(accepts_save(
+            Some(&stored_by(Some(first), 5, 3)),
+            2,
+            &lineage
+        ));
+        assert!(accepts_save(
+            Some(&stored_by(Some(second), 5, 3)),
+            2,
+            &lineage
+        ));
+    }
+
+    #[test]
+    fn test_refuses_a_list_naming_no_stored_writer() {
+        let lineage = guard(Uuid::new_v4(), &[Uuid::new_v4(), Uuid::new_v4()], 1);
+        let stored = stored_by(Some(Uuid::new_v4()), 6, 0);
+        assert!(!accepts_save(Some(&stored), 2, &lineage));
+        assert!(!accepts_save(Some(&stored_by(None, 6, 0)), 2, &lineage));
+    }
+
+    #[test]
+    fn test_restored_list_naming_the_senders_own_page_still_obeys_the_seq_rule() {
+        let tab = Uuid::new_v4();
+        let stored = stored_by(Some(tab), 6, 5);
+        assert!(!accepts_save(Some(&stored), 2, &guard(tab, &[tab], 4)));
+        assert!(accepts_save(Some(&stored), 2, &guard(tab, &[tab], 6)));
+    }
+
+    #[test]
+    fn test_unchanged_ignores_revision_writer_seq_and_usage() {
+        let stored = UserState::new(Uuid::new_v4());
+        let mut incoming = stored.clone();
+        incoming.revision = 9;
+        incoming.revised_by = Some(Uuid::new_v4());
+        incoming.revised_seq = 4;
+        incoming.save_sequences.insert(Uuid::new_v4(), 4);
+        incoming.usage_stats.response_events.push(AgentUsage {
+            timestamp: 1,
+            input_tokens: 1,
+            output_tokens: 1,
+            is_retry: false,
+            is_estimate: false,
+            provider: "p".to_string(),
+            model: "m".to_string(),
+        });
+        assert!(is_unchanged(&stored, &incoming));
+    }
+
+    #[test]
+    fn test_changed_content_is_not_unchanged() {
+        let stored = UserState::new(Uuid::new_v4());
+        let mut incoming = stored.clone();
+        incoming.tts_enabled = true;
+        assert!(!is_unchanged(&stored, &incoming));
+    }
+
+    #[test]
+    fn test_new_user_state_starts_unrevised() {
+        let state = UserState::new(Uuid::new_v4());
+        assert_eq!((state.revision, state.revised_by), (0, None));
+        assert_eq!(state.revised_seq, 0);
+        assert!(state.save_sequences.is_empty());
+    }
+
+    #[test]
+    fn test_state_saved_before_revisions_loads_unrevised() {
+        let mut json = serde_json::to_value(UserState::new(Uuid::new_v4())).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for field in ["revision", "revised_by", "revised_seq", "save_sequences"] {
+            object.remove(field);
+        }
+        let state: UserState = serde_json::from_value(json).unwrap();
+        let revised = (state.revision, state.revised_by, state.revised_seq);
+        assert_eq!(revised, (0, None, 0));
+        assert!(state.save_sequences.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod initial_state_tests {
+    use super::*;
+
+    #[test]
+    fn test_initial_choices_without_settings_are_the_app_defaults() {
+        let (language, dialect, gender, _) = UserState::initial_choices(None);
+        assert_eq!(
+            (language, gender),
+            (Language::Spanish, UserGender::NonBinary)
+        );
+        assert_eq!(dialect.language(), Language::Spanish);
+    }
+
+    #[test]
+    fn test_initial_choices_follow_the_signup_settings() {
+        let settings = InitialUserSettings {
+            language: Language::Persian,
+            dialect: Dialect::PersianTajik,
+            gender: UserGender::Female,
+            level: LanguageLevel::default(),
+        };
+        let (language, dialect, gender, _) = UserState::initial_choices(Some(settings));
+        assert_eq!(
+            (language, dialect, gender),
+            (Language::Persian, Dialect::PersianTajik, UserGender::Female)
+        );
+    }
+
+    #[test]
+    fn test_first_branch_carries_the_dialect_and_level() {
+        let level = LanguageLevel::default();
+        let branch = UserState::first_branch(Dialect::SpanishArgentinian, level);
+        assert_eq!(branch.dialect, Dialect::SpanishArgentinian);
+        assert_eq!(branch.settings.language_level, level);
+    }
+
+    #[test]
+    fn test_with_initial_settings_starts_empty_on_its_first_branch() {
+        let user_id = Uuid::new_v4();
+        let state = UserState::with_initial_settings(user_id, None);
+        assert_eq!(state.user_id, user_id);
+        assert_eq!(state.branches.len(), 1);
+        assert_eq!(state.active_branch_id, state.branches[0].id);
+        assert!(state.conversation_history.is_empty() && !state.tts_enabled);
+    }
 }

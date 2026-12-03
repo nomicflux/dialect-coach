@@ -652,7 +652,8 @@
 }
 
 /* Language-specific fonts */
-.message-content:lang(ar) {
+.message-content:lang(ar),
+.message-content:lang(fa) {
   direction: rtl;
   text-align: right;
   font-size: 1.15em;
@@ -672,6 +673,11 @@
 /* Arabic Latin - uses default fonts */
 .arabic-latin {
   /* default font */
+}
+
+/* Persian Nasta'liq font */
+.persian-nastaliq {
+  font-family: 'Noto Nastaliq Urdu', serif;
 }
 
 /* Japanese ruby text support */

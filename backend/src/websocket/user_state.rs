@@ -1,11 +1,11 @@
-use dialect_coach_shared::{AgentUsageStats, UserState};
+use dialect_coach_shared::{AgentUsageStats, SaveGuard, SaveOutcome, UserState};
 use uuid::Uuid;
 
 use super::registry;
 use crate::AppState;
 use crate::rate_limiter::service::RateLimiterService;
 
-pub async fn save(state: &AppState, mut user_state: UserState) -> Result<(), String> {
+fn log_received_plans(user_state: &UserState) {
     for plan in user_state.language_plans.iter() {
         tracing::info!(
             "Backend received plan to save: {} (id: {})",
@@ -13,12 +13,24 @@ pub async fn save(state: &AppState, mut user_state: UserState) -> Result<(), Str
             plan.id
         );
     }
+}
+
+pub async fn save(
+    state: &AppState,
+    mut user_state: UserState,
+    guard: &SaveGuard,
+) -> Result<SaveOutcome, String> {
+    log_received_plans(&user_state);
     prepare_user_state_for_save(&mut user_state);
     tracing::info!("Saving user state for user: {}", user_state.user_id);
-    state.user_persistence.save(&user_state).await.map_err(|e| {
-        tracing::error!("Failed to save user state: {}", e);
-        e.to_string()
-    })
+    state
+        .user_persistence
+        .save(&user_state, guard)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to save user state: {}", e);
+            e.to_string()
+        })
 }
 
 pub async fn update_and_save_usage(

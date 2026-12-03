@@ -419,7 +419,10 @@ mod tests {
 
         let user_id = Uuid::new_v4();
         let state = dialect_coach_shared::UserState::new(user_id);
-        persistence.save(&state).await.unwrap();
+        persistence
+            .save(&state, &crate::persistence::guard(Uuid::new_v4(), &[], 1))
+            .await
+            .unwrap();
 
         let service = InviteCodeAuthService::new(persistence);
         let result = service.is_authorized(user_id).await.unwrap();

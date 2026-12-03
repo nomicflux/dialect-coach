@@ -101,6 +101,10 @@ fn pronunciation_instructions(
     match language_option {
         Some(LanguageOption::Arabic(_)) => build_arabic_pronunciation_system(dialect.name()),
         Some(LanguageOption::Japanese(_)) => build_japanese_pronunciation_system(dialect.name()),
+        Some(LanguageOption::Persian(_)) => build_persian_pronunciation_system(dialect.name()),
+        Some(LanguageOption::TajikCyrillic) => {
+            build_respelling_pronunciation_system(dialect.name())
+        }
         None => build_pronunciation_system_for_language(dialect),
     }
 }
@@ -177,6 +181,18 @@ Add furigana ruby tags to kanji (e.g., <ruby>漢字<rt>かんじ</rt></ruby>) so
     )
 }
 
+fn build_persian_pronunciation_system(dialect_name: &str) -> String {
+    format!(
+        r#"# TASK
+Rewrite the text as it is actually pronounced in {dialect_name}, in Perso-Arabic script with full diacritics (zabar, zir, pish, jazm, tashdid).
+
+# CRITICAL RULES
+- Spell spoken forms where {dialect_name} pronunciation differs from the written form (e.g. in Tehrani Persian خانه → خونه, نمی‌دانم → نمی‌دونم, است → ـه)
+- The diacritics MUST reflect {dialect_name} pronunciation
+- The output must sound like natural {dialect_name} when read aloud"#
+    )
+}
+
 fn build_pronunciation_prompt(response_text: &str) -> String {
     format!("Write the pronunciation version of the following text:\n\n{response_text}")
 }
@@ -192,7 +208,7 @@ fn try_parse_pronunciation_output(response: &str) -> Result<PronunciationAgentOu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialect_coach_shared::models::{ArabicScript, JapaneseScript};
+    use dialect_coach_shared::models::{ArabicScript, JapaneseScript, PersianScript};
 
     #[test]
     fn test_pronunciation_output_empty() {
@@ -345,6 +361,36 @@ mod tests {
         let content = build_pronunciation_system_content(Dialect::SwahiliNairobi, &None);
         assert!(content.contains("actual Nairobi Kiswahili pronunciation"));
         assert!(content.contains("implosive"));
+    }
+
+    #[test]
+    fn test_persian_system_text() {
+        let text = build_persian_pronunciation_system("Dari (Kabuli)");
+        assert!(text.contains("pronounced in Dari (Kabuli), in Perso-Arabic script"));
+        assert!(text.contains("zabar, zir, pish, jazm, tashdid"));
+        assert!(text.contains("The diacritics MUST reflect Dari (Kabuli) pronunciation"));
+    }
+
+    #[test]
+    fn test_pronunciation_instructions_routes_persian_and_tajik() {
+        let persian = Some(LanguageOption::Persian(PersianScript::Naskh));
+        let tajik = Some(LanguageOption::TajikCyrillic);
+        assert!(
+            pronunciation_instructions(Dialect::PersianTehrani, &persian)
+                .contains("full diacritics")
+        );
+        assert!(
+            pronunciation_instructions(Dialect::PersianTajik, &tajik)
+                .contains("Rewrite the text to reflect actual Tajik pronunciation")
+        );
+    }
+
+    #[test]
+    fn test_system_content_tajik_has_respelling_and_guide() {
+        let opt = Some(LanguageOption::TajikCyrillic);
+        let content = build_pronunciation_system_content(Dialect::PersianTajik, &opt);
+        assert!(content.contains("actual Tajik pronunciation"));
+        assert!(content.contains("tu-ra didam"));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::services::plan_service::PlanService;
 use crate::services::speech::CloudTtsService;
 use crate::services::translation::TranslationService;
 
+use AppStateAction::*;
 pub enum AppStateAction {
     SetLoading,
     LoadingComplete,
@@ -24,7 +25,7 @@ pub enum AppStateAction {
     ClearUser,
     CreateSession(Uuid),
     DestroySession,
-    NotifyTTSEnabled(bool),
+    NotifyTTSEnabled(Uuid, bool),
     ProcessAgentMessage(Message),
     SetResponseRateLimited(bool),
     SetAnalysisRateLimited(bool),
@@ -39,6 +40,18 @@ pub struct RateLimitState {
     pub tts_limited: bool,
 }
 
+impl RateLimitState {
+    fn after(&self, action: &AppStateAction) -> Self {
+        let mut next = self.clone();
+        match action {
+            AppStateAction::SetResponseRateLimited(limited) => next.response_limited = *limited,
+            AppStateAction::SetAnalysisRateLimited(limited) => next.analysis_limited = *limited,
+            AppStateAction::SetTtsRateLimited(limited) => next.tts_limited = *limited,
+            _ => unreachable!("only rate-limit actions reach the rate-limit state"),
+        }
+        next
+    }
+}
 #[derive(Clone)]
 pub struct AppState {
     pub session_id: Option<Uuid>,
@@ -57,6 +70,9 @@ pub struct AppState {
     pub autoplay_enabled: bool,
     pub rate_limit_state: RateLimitState,
     pub pending_initial_settings: Option<dialect_coach_shared::InitialUserSettings>,
+}
+pub fn is_signed_in(current: Option<Uuid>, user_id: Uuid) -> bool {
+    current == Some(user_id)
 }
 
 impl PartialEq for AppState {
@@ -112,81 +128,69 @@ impl AppState {
         self.session_id
     }
 
-    pub fn apply_action(&self, action: AppStateAction) -> Self {
-        let mut next = self.clone();
+    fn speak(&self, msg: &Message) {
+        let dialect = msg.metadata.dialect;
+        if !dialect_features(dialect).has_tts() {
+            return;
+        }
+        let tts_service = self.tts_service.clone();
+        let user_id = self.current_user.as_ref().map(|u| u.id);
+        let text = msg.get_tts_content();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(tts) = tts_service
+                && let Some(uid) = user_id
+                && let Err(e) = tts.speak(uid, &text, dialect).await
+            {
+                error!("Failed to replay message with TTS: {}", e);
+            }
+        });
+    }
+
+    fn autoplay(&self, msg: &Message) {
+        // Read autoplay_enabled from AppState's own state (not from UserState handle)
+        if self.autoplay_enabled {
+            self.speak(msg);
+        }
+    }
+
+    fn signed_in(&mut self, session: Option<(User, String)>) {
+        let (user, token) = session.unzip();
+        self.current_user = user;
+        self.session_token = token;
+    }
+
+    fn limit(&mut self, action: &AppStateAction) {
+        self.rate_limit_state = self.rate_limit_state.after(action);
+    }
+    fn notify_tts(&mut self, user_id: Uuid, enabled: bool) {
+        if is_signed_in(self.current_user.as_ref().map(|user| user.id), user_id) {
+            self.autoplay_enabled = enabled;
+        }
+    }
+
+    fn apply(&mut self, action: AppStateAction) {
         match action {
-            AppStateAction::SetLoading => next.is_loading = true,
-            AppStateAction::LoadingComplete => next.is_loading = false,
-            AppStateAction::SetError(msg) => next.error_message = Some(msg),
-            AppStateAction::ClearError => next.error_message = None,
-            AppStateAction::SetConnectionState(conn_state) => next.connection_state = conn_state,
-            AppStateAction::Speak(msg) => {
-                let dialect = msg.metadata.dialect;
-                if !dialect_features(dialect).has_tts() {
-                    return next;
-                }
-                let tts_service = next.tts_service.clone();
-                let user_id = next.current_user.as_ref().map(|u| u.id);
-                let text = msg.get_tts_content();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Some(tts) = tts_service
-                        && let Some(uid) = user_id
-                        && let Err(e) = tts.speak(uid, &text, dialect).await
-                    {
-                        error!("Failed to replay message with TTS: {}", e);
-                    }
-                });
-            }
-            AppStateAction::SetUser(user, token) => {
-                next.current_user = Some(user);
-                next.session_token = Some(token);
-            }
-            AppStateAction::ClearUser => {
-                next.current_user = None;
-                next.session_token = None;
-            }
-            AppStateAction::CreateSession(uuid) => {
-                next.session_id = Some(uuid);
-            }
-            AppStateAction::DestroySession => {
-                next.session_id = None;
-            }
-            AppStateAction::NotifyTTSEnabled(enabled) => {
-                next.autoplay_enabled = enabled;
-            }
-            AppStateAction::ProcessAgentMessage(msg) => {
-                // Read autoplay_enabled from AppState's own state (not from UserState handle)
-                if next.autoplay_enabled {
-                    let dialect = msg.metadata.dialect;
-                    if !dialect_features(dialect).has_tts() {
-                        return next;
-                    }
-                    let tts_service = next.tts_service.clone();
-                    let user_id = next.current_user.as_ref().map(|u| u.id);
-                    let text = msg.get_tts_content();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        if let Some(tts) = tts_service
-                            && let Some(uid) = user_id
-                            && let Err(e) = tts.speak(uid, &text, dialect).await
-                        {
-                            error!("Failed to replay message with TTS: {}", e);
-                        }
-                    });
-                }
-            }
-            AppStateAction::SetResponseRateLimited(limited) => {
-                next.rate_limit_state.response_limited = limited;
-            }
-            AppStateAction::SetAnalysisRateLimited(limited) => {
-                next.rate_limit_state.analysis_limited = limited;
-            }
-            AppStateAction::SetTtsRateLimited(limited) => {
-                next.rate_limit_state.tts_limited = limited;
-            }
-            AppStateAction::StorePendingInitialSettings(settings) => {
-                next.pending_initial_settings = settings;
+            l @ (SetLoading | LoadingComplete) => self.is_loading = matches!(l, SetLoading),
+            SetError(msg) => self.error_message = Some(msg),
+            ClearError => self.error_message = None,
+            SetConnectionState(state) => self.connection_state = state,
+            Speak(msg) => self.speak(&msg),
+            SetUser(user, token) => self.signed_in(Some((user, token))),
+            ClearUser => self.signed_in(None),
+            CreateSession(uuid) => self.session_id = Some(uuid),
+            DestroySession => self.session_id = None,
+            NotifyTTSEnabled(id, on) => self.notify_tts(id, on),
+            ProcessAgentMessage(msg) => self.autoplay(&msg),
+            StorePendingInitialSettings(s) => self.pending_initial_settings = s,
+            l @ (SetResponseRateLimited(_) | SetAnalysisRateLimited(_) | SetTtsRateLimited(_)) => {
+                self.limit(&l)
             }
         }
+    }
+
+    pub fn apply_action(&self, action: AppStateAction) -> Self {
+        let mut next = self.clone();
+        next.apply(action);
         next
     }
 }
@@ -216,4 +220,38 @@ fn get_ws_url(path: &str) -> String {
         .trim_start_matches("http://")
         .trim_start_matches("https://");
     format!("{}://{}{}", ws_protocol, host, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_signed_in_matches_only_the_current_user() {
+        let user = User::new(
+            Uuid::new_v4(),
+            "ana".to_string(),
+            "a@example.com".to_string(),
+        );
+        assert!(is_signed_in(Some(user.id), user.id));
+        assert!(!is_signed_in(Some(user.id), Uuid::new_v4()));
+        assert!(!is_signed_in(None, user.id));
+    }
+
+    #[test]
+    fn test_rate_limit_state_after_sets_only_the_named_limit() {
+        let limits = RateLimitState::default();
+        let response = limits.after(&AppStateAction::SetResponseRateLimited(true));
+        let analysis = response.after(&AppStateAction::SetAnalysisRateLimited(true));
+        let tts = analysis.after(&AppStateAction::SetTtsRateLimited(true));
+        assert_eq!(
+            (response.response_limited, response.analysis_limited),
+            (true, false)
+        );
+        assert_eq!(
+            (analysis.analysis_limited, analysis.tts_limited),
+            (true, false)
+        );
+        assert!(tts.response_limited && tts.analysis_limited && tts.tts_limited);
+    }
 }

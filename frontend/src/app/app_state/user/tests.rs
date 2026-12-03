@@ -1236,3 +1236,75 @@ fn activity_edits_and_end_discard_late_completion_but_keep_origin_reply() {
     );
     assert_eq!(state.conversation_history.len(), count);
 }
+
+fn spanish_branch() -> ConversationBranch {
+    let dialect = Dialect::SpanishMexican;
+    let settings = BranchSettings::for_dialect(dialect);
+    ConversationBranch::new(None, None, None, dialect, vec![], None, settings)
+}
+
+fn persian_script_of(state: &UserState, id: Uuid) -> dialect_coach_shared::models::PersianScript {
+    let branch = state.branches.iter().find(|b| b.id == id).unwrap();
+    branch.settings.language_options.persian_script
+}
+
+#[test]
+fn test_set_persian_script_updates_active_branch_only() {
+    use dialect_coach_shared::models::PersianScript;
+    let mut state = UserState::new(Uuid::new_v4());
+    let other = spanish_branch();
+    let other_id = other.id;
+    Arc::make_mut(&mut state.branches).push(other);
+
+    let script = PersianScript::Nastaliq;
+    let action = UserStateAction::Settings(SettingsAction::SetPersianScript(script));
+    state = apply_user_state_action(&state, action).unwrap();
+
+    assert_eq!(persian_script_of(&state, state.active_branch_id), script);
+    assert_eq!(persian_script_of(&state, other_id), PersianScript::Naskh);
+}
+
+fn settings_after(state: &UserState, action: SettingsAction) -> UserState {
+    apply_user_state_action(state, UserStateAction::Settings(action)).unwrap()
+}
+
+#[test]
+fn test_change_formality_and_teaching_mode_update_the_active_branch() {
+    let state = UserState::new(Uuid::new_v4());
+    let state = settings_after(&state, SettingsAction::ChangeFormality(Formality::Slang));
+    let mode = SettingsAction::ChangeTeachingMode(TeachingMode::Debug);
+    let state = settings_after(&state, mode);
+    assert_eq!(state.active_branch_settings().formality, Formality::Slang);
+    assert_eq!(
+        state.active_branch_settings().teaching_mode,
+        TeachingMode::Debug
+    );
+}
+
+#[test]
+fn test_update_gender_and_toggles_change_the_user_state() {
+    use dialect_coach_shared::models::UserGender;
+    let before = UserState::new(Uuid::new_v4());
+    let gender = SettingsAction::UpdateGender(UserGender::Female);
+    let after = settings_after(&before, gender);
+    assert_eq!(after.user_gender, UserGender::Female);
+    let after = settings_after(&before, SettingsAction::ToggleTTS);
+    assert_eq!(after.tts_enabled, !before.tts_enabled);
+    let after = settings_after(&before, SettingsAction::ToggleExperimentalDialects);
+    assert_eq!(
+        after.show_experimental_dialects,
+        !before.show_experimental_dialects
+    );
+}
+
+#[test]
+fn test_set_arabic_and_japanese_scripts_update_the_active_branch() {
+    use dialect_coach_shared::models::{ArabicScript, JapaneseScript};
+    let state = UserState::new(Uuid::new_v4());
+    let state = settings_after(&state, SettingsAction::SetArabicScript(ArabicScript::Ruqa));
+    let japanese = SettingsAction::SetJapaneseScript(JapaneseScript::Romaji);
+    let state = settings_after(&state, japanese);
+    let options = &state.active_branch_settings().language_options;
+    assert_eq!(options.arabic_script, ArabicScript::Ruqa);
+    assert_eq!(options.japanese_script, JapaneseScript::Romaji);
+}

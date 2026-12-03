@@ -1,9 +1,9 @@
-use super::{UserPersistence, UserRecord};
+use super::{UserPersistence, UserRecord, Verdict, answered, judged, saved_revision};
 use anyhow::{Result, anyhow};
 use dialect_coach_shared::{
-    CURRENT_USER_STATE_VERSION, CURRENT_USER_VERSION, InviteCode, UsageStats, User, UserState,
-    UserStateVersion, UserVersion, VersionedData, migrate_user_state_to_current,
-    migrate_user_to_current,
+    CURRENT_USER_STATE_VERSION, CURRENT_USER_VERSION, InviteCode, SaveGuard, SaveOutcome,
+    UsageStats, User, UserState, UserStateVersion, UserVersion, VersionedData,
+    migrate_user_state_to_current, migrate_user_to_current,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -65,6 +65,51 @@ fn deserialize_versioned_user_state(bytes: &[u8]) -> Result<UserState> {
         .map_err(|e| anyhow::anyhow!("Migration failed: {}", e))
 }
 
+type StoredCopy = (Option<sled::IVec>, Option<UserState>);
+
+fn read_stored(tree: &sled::Tree, user_id: Uuid) -> Result<StoredCopy> {
+    let bytes = tree.get(user_id.to_string().as_bytes())?;
+    let state = bytes
+        .as_deref()
+        .map(deserialize_versioned_user_state)
+        .transpose()?;
+    Ok((bytes, state))
+}
+
+fn swap_state(tree: &sled::Tree, stored: Option<sled::IVec>, next: &UserState) -> Result<bool> {
+    let key = next.user_id.to_string();
+    let value = serialize_versioned_user_state(next)?;
+    Ok(tree
+        .compare_and_swap(key.as_bytes(), stored, Some(value))?
+        .is_ok())
+}
+
+#[derive(Debug, PartialEq)]
+enum Swap {
+    Raced,
+    Answered(Option<u64>),
+}
+
+fn swap_if_accepted(tree: &sled::Tree, incoming: &UserState, guard: &SaveGuard) -> Result<Swap> {
+    let (bytes, stored) = read_stored(tree, incoming.user_id)?;
+    let verdict = judged(stored.as_ref(), incoming, guard);
+    if let Verdict::Write(next) | Verdict::Unchanged(next) = &verdict {
+        if !swap_state(tree, bytes, next)? {
+            return Ok(Swap::Raced);
+        }
+        log_plans(next);
+        tracing::debug!("Saved user state to sled: {}", next.user_id);
+    }
+    Ok(Swap::Answered(saved_revision(&verdict, true)))
+}
+
+fn log_plans(state: &UserState) {
+    // DEBUG: Log plans written to disk
+    for plan in state.language_plans.iter() {
+        tracing::info!("Sled persisting plan: {} (id: {})", plan.title, plan.id);
+    }
+}
+
 fn serialize_versioned_user_record(user: &User, password_hash: &str) -> Result<Vec<u8>> {
     let record = UserRecord {
         user: user.clone(),
@@ -97,22 +142,14 @@ impl UserPersistence for SledPersistence {
         Ok(())
     }
 
-    async fn save(&self, user_state: &UserState) -> Result<()> {
-        let mut clean = user_state.clone();
-        clean.usage_stats = UsageStats::default();
-
+    async fn save(&self, user_state: &UserState, guard: &SaveGuard) -> Result<SaveOutcome> {
         let tree = self.user_states_tree()?;
-        let key = clean.user_id.to_string();
-        let value = serialize_versioned_user_state(&clean)?;
-        tree.insert(key.as_bytes(), value)?;
-
-        // DEBUG: Log plans written to disk
-        for plan in clean.language_plans.iter() {
-            tracing::info!("Sled persisting plan: {} (id: {})", plan.title, plan.id);
+        loop {
+            match swap_if_accepted(&tree, user_state, guard)? {
+                Swap::Raced => continue,
+                Swap::Answered(saved) => return answered(self, user_state.user_id, saved).await,
+            }
         }
-
-        tracing::debug!("Saved user state to sled: {}", clean.user_id);
-        Ok(())
     }
 
     async fn load(&self, user_id: Uuid) -> Result<Option<UserState>> {
@@ -271,5 +308,194 @@ impl UserPersistence for SledPersistence {
         let tree = self.invite_codes_tree()?;
         tree.remove(code.as_bytes())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{guard, save_guard_checks as checks};
+    use super::*;
+    use std::sync::Arc;
+
+    fn persistence() -> (SledPersistence, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        (SledPersistence::new(path.to_str().unwrap()).unwrap(), dir)
+    }
+
+    #[tokio::test]
+    async fn test_first_save_is_revision_one() {
+        let (sled, _dir) = persistence();
+        checks::first_save_is_revision_one(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_save_on_the_stored_revision_is_accepted() {
+        let (sled, _dir) = persistence();
+        checks::save_on_the_stored_revision_is_accepted(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_save_from_the_writing_tab_is_accepted() {
+        let (sled, _dir) = persistence();
+        checks::save_from_the_writing_tab_is_accepted(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_stale_save_from_another_tab_is_refused() {
+        let (sled, _dir) = persistence();
+        checks::stale_save_from_another_tab_is_refused(&sled).await;
+    }
+
+    #[test]
+    fn test_swap_state_fails_when_the_stored_bytes_changed() {
+        let (sled, _dir) = persistence();
+        let tree = sled.user_states_tree().unwrap();
+        let state = UserState::new(Uuid::new_v4());
+        assert!(swap_state(&tree, None, &state).unwrap());
+        assert!(!swap_state(&tree, None, &state).unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_is_accepted_when_its_page_was_the_last_writer() {
+        let (sled, _dir) = persistence();
+        checks::restored_copy_is_accepted_when_its_page_was_the_last_writer(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_is_refused_when_another_tab_saved_since() {
+        let (sled, _dir) = persistence();
+        checks::restored_copy_is_refused_when_another_tab_saved_since(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_old_page_id_is_retired_after_one_restored_save() {
+        let (sled, _dir) = persistence();
+        checks::old_page_id_is_retired_after_one_restored_save(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_save_is_followed_by_a_pipelined_save() {
+        let (sled, _dir) = persistence();
+        checks::restored_save_is_followed_by_a_pipelined_save(&sled).await;
+    }
+
+    #[test]
+    fn test_swap_if_accepted_writes_then_refuses_an_older_save_of_the_same_page() {
+        let (sled, _dir) = persistence();
+        let tree = sled.user_states_tree().unwrap();
+        let (mut state, tab) = (UserState::new(Uuid::new_v4()), Uuid::new_v4());
+        let written = swap_if_accepted(&tree, &state, &guard(tab, &[], 2)).unwrap();
+        assert_eq!(written, Swap::Answered(Some(1)));
+        state.tts_enabled = true;
+        let older = swap_if_accepted(&tree, &state, &guard(tab, &[], 1)).unwrap();
+        assert_eq!(older, Swap::Answered(None));
+    }
+
+    #[test]
+    fn test_swap_if_accepted_persists_an_unchanged_saves_ordering() {
+        let (sled, _dir) = persistence();
+        let tree = sled.user_states_tree().unwrap();
+        let state = UserState::new(Uuid::new_v4());
+        let writer = Uuid::new_v4();
+        swap_if_accepted(&tree, &state, &guard(writer, &[], 1)).unwrap();
+        let before = tree.get(state.user_id.to_string()).unwrap();
+        let tab = Uuid::new_v4();
+        let again = swap_if_accepted(&tree, &state, &guard(tab, &[], 1)).unwrap();
+        assert_eq!(again, Swap::Answered(Some(1)));
+        assert_ne!(tree.get(state.user_id.to_string()).unwrap(), before);
+        let after = read_stored(&tree, state.user_id).unwrap().1.unwrap();
+        assert_eq!((after.revision, after.revised_by), (1, Some(writer)));
+        assert_eq!(after.save_sequences.get(&tab), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn test_older_save_from_the_writing_tab_is_refused() {
+        let (sled, _dir) = persistence();
+        checks::older_save_from_the_writing_tab_is_refused(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_lost_restored_save_redone_is_accepted() {
+        let (sled, _dir) = persistence();
+        checks::lost_restored_save_redone_is_accepted(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_naming_its_own_page_obeys_the_seq_rule() {
+        let (sled, _dir) = persistence();
+        checks::restored_copy_naming_its_own_page_obeys_the_seq_rule(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_double_reload_naming_both_pages_is_accepted() {
+        let (sled, _dir) = persistence();
+        checks::double_reload_naming_both_pages_is_accepted(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_list_naming_no_stored_writer_is_refused() {
+        let (sled, _dir) = persistence();
+        checks::list_naming_no_stored_writer_is_refused(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_unchanged_save_records_order_without_changing_content() {
+        let (sled, _dir) = persistence();
+        checks::unchanged_save_records_order_without_changing_content(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_reordered_unchanged_save_refuses_older_edit() {
+        let (sled, _dir) = persistence();
+        checks::reordered_unchanged_save_refuses_older_edit(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_idle_page_older_edit_cannot_use_matching_base() {
+        let (sled, _dir) = persistence();
+        checks::idle_page_older_edit_cannot_use_matching_base(&sled).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_concurrent_saves_keep_the_newest_page_sequence() {
+        let (sled, _dir) = persistence();
+        checks::concurrent_saves_keep_the_newest_page_sequence(Arc::new(sled)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_concurrent_tabs_accept_only_one_content_write() {
+        let (sled, _dir) = persistence();
+        checks::concurrent_tabs_accept_only_one_content_write(Arc::new(sled)).await;
+    }
+
+    #[tokio::test]
+    async fn test_unchanged_order_survives_reopen() {
+        let (sled, dir) = persistence();
+        let (state, tab) = (UserState::new(Uuid::new_v4()), Uuid::new_v4());
+        sled.save(&state, &guard(tab, &[], 1)).await.unwrap();
+        sled.save(&state, &guard(tab, &[], 3)).await.unwrap();
+        sled.db.flush().unwrap();
+        drop(sled);
+        let path = dir.path().join("db");
+        let reopened = SledPersistence::new(path.to_str().unwrap()).unwrap();
+        let mut older = state.clone();
+        older.tts_enabled = true;
+        let result = reopened.save(&older, &guard(tab, &[], 2)).await.unwrap();
+        assert!(matches!(result, SaveOutcome::Stale(_)));
+        let after = reopened.load(state.user_id).await.unwrap().unwrap();
+        assert!(!after.tts_enabled);
+    }
+
+    #[tokio::test]
+    async fn test_idle_tabs_unchanged_resave_does_not_refuse_the_next_edit() {
+        let (sled, _dir) = persistence();
+        checks::idle_tabs_unchanged_resave_does_not_refuse_the_next_edit(&sled).await;
+    }
+
+    #[tokio::test]
+    async fn test_populated_account_unchanged_resave_is_unchanged() {
+        let (sled, _dir) = persistence();
+        checks::populated_account_unchanged_resave_is_unchanged(&sled).await;
     }
 }

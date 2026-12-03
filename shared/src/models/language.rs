@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Supported languages in the dialect coach system
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
+    #[default]
     Spanish,
     Arabic,
     French,
@@ -13,6 +14,7 @@ pub enum Language {
     Malay,
     Turkish,
     Swahili,
+    Persian,
 }
 
 impl Language {
@@ -27,6 +29,7 @@ impl Language {
             Language::Malay,
             Language::Turkish,
             Language::Swahili,
+            Language::Persian,
         ]
     }
 
@@ -41,6 +44,7 @@ impl Language {
             Language::Malay => "ms",
             Language::Turkish => "tr",
             Language::Swahili => "sw",
+            Language::Persian => "fa",
         }
     }
 
@@ -55,6 +59,7 @@ impl Language {
             Language::Malay => "Indonesian / Malay",
             Language::Turkish => "Turkish",
             Language::Swahili => "Kiswahili",
+            Language::Persian => "Persian",
         }
     }
 
@@ -84,12 +89,13 @@ mod tests {
         assert_eq!(Language::Malay.code(), "ms");
         assert_eq!(Language::Turkish.code(), "tr");
         assert_eq!(Language::Swahili.code(), "sw");
+        assert_eq!(Language::Persian.code(), "fa");
     }
 
     #[test]
     fn test_all_languages() {
         let languages = Language::all();
-        assert_eq!(languages.len(), 8);
+        assert_eq!(languages.len(), 9);
         assert!(languages.contains(&Language::Spanish));
         assert!(languages.contains(&Language::Arabic));
         assert!(languages.contains(&Language::French));
@@ -98,6 +104,7 @@ mod tests {
         assert!(languages.contains(&Language::Malay));
         assert!(languages.contains(&Language::Turkish));
         assert!(languages.contains(&Language::Swahili));
+        assert!(languages.contains(&Language::Persian));
     }
 
     #[test]
@@ -105,6 +112,7 @@ mod tests {
         assert_eq!(Language::Malay.name(), "Indonesian / Malay");
         assert_eq!(Language::Turkish.name(), "Turkish");
         assert_eq!(Language::Swahili.name(), "Kiswahili");
+        assert_eq!(Language::Persian.name(), "Persian");
     }
 
     #[test]
@@ -117,5 +125,6 @@ mod tests {
         assert_eq!(Language::Malay.language_family(), Language::Malay);
         assert_eq!(Language::Turkish.language_family(), Language::Turkish);
         assert_eq!(Language::Swahili.language_family(), Language::Swahili);
+        assert_eq!(Language::Persian.language_family(), Language::Persian);
     }
 }

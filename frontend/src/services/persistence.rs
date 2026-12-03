@@ -1,7 +1,9 @@
 //! What this browser keeps so a refresh loses nothing: the user's state until
 //! the server confirms a save of it, and coach requests until they resolve.
 
-use dialect_coach_shared::{ChatRequest, ClientEnvelope, ClientMessage, RequestId, UserState};
+use dialect_coach_shared::{
+    ChatRequest, ClientEnvelope, ClientMessage, RequestId, SaveOutcome, UserState,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use web_sys::window;
@@ -12,6 +14,9 @@ struct UnsavedState {
     state: UserState,
     /// The save request carrying exactly this state, once one is submitted.
     saved_by: Option<RequestId>,
+    /// The pages whose saves of this state may have landed unseen, ending with the page that kept it.
+    #[serde(default)]
+    pages: Vec<Uuid>,
 }
 
 /// A coach request kept until it resolves.
@@ -80,25 +85,42 @@ pub fn save_user_state(
     user_id: Uuid,
     state: &UserState,
     saved_by: Option<RequestId>,
+    pages: &[Uuid],
 ) -> Result<(), String> {
     let unsaved = UnsavedState {
         state: state.clone(),
         saved_by,
+        pages: pages.to_vec(),
     };
     write(&unsaved_key(user_id), &unsaved)
 }
 
-pub fn load_user_state(user_id: Uuid) -> Result<Option<UserState>, String> {
+pub fn load_user_state(user_id: Uuid) -> Result<Option<(UserState, Vec<Uuid>)>, String> {
     let unsaved: Option<UnsavedState> = read(&unsaved_key(user_id))?;
-    Ok(unsaved.map(|unsaved| unsaved.state))
+    Ok(unsaved.map(|unsaved| (unsaved.state, unsaved.pages)))
 }
 
-/// Forget the kept state if save `id` carried it; a later change keeps it.
-pub fn clear_user_state_if(user_id: Uuid, id: RequestId) -> Result<(), String> {
+/// Whether the kept state goes after save `id` was answered: a refused save
+/// discards it only if this page kept it (another page's changes stay); an
+/// accepted one only if it carried exactly it.
+fn clears(unsaved: &UnsavedState, id: RequestId, tab: Uuid, outcome: &SaveOutcome) -> bool {
+    match outcome {
+        SaveOutcome::Stale(_) => unsaved.pages.contains(&tab),
+        SaveOutcome::Saved { .. } => unsaved.saved_by == Some(id),
+    }
+}
+
+/// Forget the kept state once save `id` was answered with `outcome`; after an
+/// accepted save a later change keeps it.
+pub fn clear_user_state_after(
+    user_id: Uuid,
+    (id, tab): (RequestId, Uuid),
+    outcome: &SaveOutcome,
+) -> Result<(), String> {
     let key = unsaved_key(user_id);
     let unsaved: Option<UnsavedState> = read(&key)?;
     match unsaved {
-        Some(unsaved) if unsaved.saved_by == Some(id) => storage()?
+        Some(unsaved) if clears(&unsaved, id, tab, outcome) => storage()?
             .remove_item(&key)
             .map_err(|e| format!("Failed to remove from localStorage: {:?}", e)),
         _ => Ok(()),
@@ -222,5 +244,68 @@ mod tests {
             outbox_key(user_id),
             format!("dialect_coach_outbox:{}", user_id)
         );
+    }
+
+    fn kept(saved_by: Option<RequestId>, pages: &[Uuid]) -> UnsavedState {
+        UnsavedState {
+            state: user(),
+            saved_by,
+            pages: pages.to_vec(),
+        }
+    }
+
+    #[test]
+    fn test_refused_save_clears_the_copy_this_page_kept() {
+        let (id, tab) = (Uuid::new_v4(), Uuid::new_v4());
+        let stale = SaveOutcome::Stale(Box::new(user()));
+        assert!(clears(&kept(None, &[tab]), id, tab, &stale));
+        assert!(clears(
+            &kept(Some(Uuid::new_v4()), &[Uuid::new_v4(), tab]),
+            id,
+            tab,
+            &stale
+        ));
+    }
+
+    #[test]
+    fn test_refused_save_leaves_another_pages_kept_copy_in_place() {
+        let (id, tab) = (Uuid::new_v4(), Uuid::new_v4());
+        let stale = SaveOutcome::Stale(Box::new(user()));
+        assert!(!clears(&kept(Some(id), &[Uuid::new_v4()]), id, tab, &stale));
+        assert!(!clears(&kept(None, &[]), id, tab, &stale));
+    }
+
+    #[test]
+    fn test_accepted_save_clears_only_the_state_it_carried() {
+        let (id, tab, saved) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            SaveOutcome::Saved { revision: 2 },
+        );
+        assert!(clears(&kept(Some(id), &[]), id, tab, &saved));
+        assert!(!clears(
+            &kept(Some(Uuid::new_v4()), &[tab]),
+            id,
+            tab,
+            &saved
+        ));
+        assert!(!clears(&kept(None, &[tab]), id, tab, &saved));
+    }
+
+    #[test]
+    fn test_kept_state_written_before_page_lists_loads_with_no_pages() {
+        let mut json = serde_json::to_value(UnsavedState {
+            state: user(),
+            saved_by: None,
+            pages: vec![Uuid::new_v4()],
+        })
+        .unwrap();
+        json.as_object_mut().unwrap().remove("pages");
+        let unsaved: UnsavedState = serde_json::from_value(json).unwrap();
+        assert!(unsaved.pages.is_empty());
+    }
+
+    fn user() -> UserState {
+        UserState::new(Uuid::new_v4())
     }
 }

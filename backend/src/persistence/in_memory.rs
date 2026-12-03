@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
-use super::{UserPersistence, UserRecord};
+use super::{UserPersistence, UserRecord, Verdict, answered, judged, saved_revision};
 use anyhow::{Result, anyhow};
-use dialect_coach_shared::{InviteCode, UsageStats, User, UserState};
+use dialect_coach_shared::{InviteCode, SaveGuard, SaveOutcome, UsageStats, User, UserState};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -45,17 +45,16 @@ impl UserPersistence for InMemoryPersistence {
         Ok(())
     }
 
-    async fn save(&self, user_state: &UserState) -> Result<()> {
-        let mut clean = user_state.clone();
-        clean.usage_stats = UsageStats::default();
-
+    async fn save(&self, user_state: &UserState, guard: &SaveGuard) -> Result<SaveOutcome> {
+        let user_id = user_state.user_id;
         let mut state = self.state.lock().await;
-        state.insert(clean.user_id, clean);
-        tracing::debug!(
-            "Saved user state to in-memory storage: {}",
-            user_state.user_id
-        );
-        Ok(())
+        let verdict = judged(state.get(&user_id), user_state, guard);
+        if let Verdict::Write(next) | Verdict::Unchanged(next) = &verdict {
+            state.insert(user_id, (**next).clone());
+            tracing::debug!("Saved user state to in-memory storage: {}", user_id);
+        }
+        drop(state);
+        answered(self, user_id, saved_revision(&verdict, true)).await
     }
 
     async fn load(&self, user_id: Uuid) -> Result<Option<UserState>> {
@@ -172,6 +171,7 @@ impl UserPersistence for InMemoryPersistence {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{guard, save_guard_checks as checks};
     use super::*;
 
     #[tokio::test]
@@ -183,12 +183,35 @@ mod tests {
         let user_state = UserState::new(user_id);
 
         // Save state
-        persistence.save(&user_state).await.unwrap();
+        persistence
+            .save(&user_state, &guard(Uuid::new_v4(), &[], 1))
+            .await
+            .unwrap();
 
         // Load state
         let loaded = persistence.load(user_id).await.unwrap();
         assert!(loaded.is_some());
         assert_eq!(loaded.unwrap().user_id, user_id);
+    }
+
+    #[tokio::test]
+    async fn test_first_save_is_revision_one() {
+        checks::first_save_is_revision_one(&InMemoryPersistence::new()).await;
+    }
+
+    #[tokio::test]
+    async fn test_save_on_the_stored_revision_is_accepted() {
+        checks::save_on_the_stored_revision_is_accepted(&InMemoryPersistence::new()).await;
+    }
+
+    #[tokio::test]
+    async fn test_save_from_the_writing_tab_is_accepted() {
+        checks::save_from_the_writing_tab_is_accepted(&InMemoryPersistence::new()).await;
+    }
+
+    #[tokio::test]
+    async fn test_stale_save_from_another_tab_is_refused() {
+        checks::stale_save_from_another_tab_is_refused(&InMemoryPersistence::new()).await;
     }
 
     #[tokio::test]
@@ -201,24 +224,23 @@ mod tests {
         assert!(loaded.is_none());
     }
 
+    async fn put(p: &InMemoryPersistence, state: &UserState, tab: Uuid, seq: u64) {
+        p.save(state, &guard(tab, &[], seq)).await.unwrap();
+    }
+
     #[tokio::test]
     async fn test_save_replaces_existing() {
         let persistence = InMemoryPersistence::new();
         persistence.initialize().await.unwrap();
 
-        let user_id = Uuid::new_v4();
+        let (user_id, tab) = (Uuid::new_v4(), Uuid::new_v4());
         let mut user_state = UserState::new(user_id);
+        put(&persistence, &user_state, tab, 1).await;
 
-        // Save initial state
-        persistence.save(&user_state).await.unwrap();
-
-        // Modify and save again
         user_state.tts_enabled = true;
-        persistence.save(&user_state).await.unwrap();
+        put(&persistence, &user_state, tab, 2).await;
 
-        // Load and verify
         let loaded = persistence.load(user_id).await.unwrap();
-        assert!(loaded.is_some());
         assert!(loaded.unwrap().tts_enabled);
     }
 
@@ -227,23 +249,15 @@ mod tests {
         let persistence = InMemoryPersistence::new();
         persistence.initialize().await.unwrap();
 
-        let user_id_1 = Uuid::new_v4();
-        let user_id_2 = Uuid::new_v4();
-        let state_1 = UserState::new(user_id_1);
-        let state_2 = UserState::new(user_id_2);
+        let state_1 = UserState::new(Uuid::new_v4());
+        let state_2 = UserState::new(Uuid::new_v4());
+        put(&persistence, &state_1, Uuid::new_v4(), 1).await;
+        put(&persistence, &state_2, Uuid::new_v4(), 1).await;
 
-        // Save both
-        persistence.save(&state_1).await.unwrap();
-        persistence.save(&state_2).await.unwrap();
-
-        // Load both
-        let loaded_1 = persistence.load(user_id_1).await.unwrap();
-        let loaded_2 = persistence.load(user_id_2).await.unwrap();
-
-        assert!(loaded_1.is_some());
-        assert!(loaded_2.is_some());
-        assert_eq!(loaded_1.unwrap().user_id, user_id_1);
-        assert_eq!(loaded_2.unwrap().user_id, user_id_2);
+        let loaded_1 = persistence.load(state_1.user_id).await.unwrap();
+        let loaded_2 = persistence.load(state_2.user_id).await.unwrap();
+        assert_eq!(loaded_1.unwrap().user_id, state_1.user_id);
+        assert_eq!(loaded_2.unwrap().user_id, state_2.user_id);
     }
 
     #[tokio::test]
@@ -404,5 +418,101 @@ mod tests {
         let user_id = Uuid::new_v4();
         let loaded = persistence.load_usage_stats(user_id).await.unwrap();
         assert!(loaded.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_is_accepted_when_its_page_was_the_last_writer() {
+        let p = InMemoryPersistence::new();
+        checks::restored_copy_is_accepted_when_its_page_was_the_last_writer(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_is_refused_when_another_tab_saved_since() {
+        let p = InMemoryPersistence::new();
+        checks::restored_copy_is_refused_when_another_tab_saved_since(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_old_page_id_is_retired_after_one_restored_save() {
+        let p = InMemoryPersistence::new();
+        checks::old_page_id_is_retired_after_one_restored_save(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_save_is_followed_by_a_pipelined_save() {
+        let p = InMemoryPersistence::new();
+        checks::restored_save_is_followed_by_a_pipelined_save(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_older_save_from_the_writing_tab_is_refused() {
+        let p = InMemoryPersistence::new();
+        checks::older_save_from_the_writing_tab_is_refused(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_lost_restored_save_redone_is_accepted() {
+        let p = InMemoryPersistence::new();
+        checks::lost_restored_save_redone_is_accepted(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_restored_copy_naming_its_own_page_obeys_the_seq_rule() {
+        let p = InMemoryPersistence::new();
+        checks::restored_copy_naming_its_own_page_obeys_the_seq_rule(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_double_reload_naming_both_pages_is_accepted() {
+        let p = InMemoryPersistence::new();
+        checks::double_reload_naming_both_pages_is_accepted(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_list_naming_no_stored_writer_is_refused() {
+        let p = InMemoryPersistence::new();
+        checks::list_naming_no_stored_writer_is_refused(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_unchanged_save_records_order_without_changing_content() {
+        let p = InMemoryPersistence::new();
+        checks::unchanged_save_records_order_without_changing_content(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_reordered_unchanged_save_refuses_older_edit() {
+        checks::reordered_unchanged_save_refuses_older_edit(&InMemoryPersistence::new()).await;
+    }
+
+    #[tokio::test]
+    async fn test_idle_page_older_edit_cannot_use_matching_base() {
+        checks::idle_page_older_edit_cannot_use_matching_base(&InMemoryPersistence::new()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_concurrent_saves_keep_the_newest_page_sequence() {
+        checks::concurrent_saves_keep_the_newest_page_sequence(
+            Arc::new(InMemoryPersistence::new()),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_concurrent_tabs_accept_only_one_content_write() {
+        checks::concurrent_tabs_accept_only_one_content_write(Arc::new(InMemoryPersistence::new()))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_idle_tabs_unchanged_resave_does_not_refuse_the_next_edit() {
+        let p = InMemoryPersistence::new();
+        checks::idle_tabs_unchanged_resave_does_not_refuse_the_next_edit(&p).await;
+    }
+
+    #[tokio::test]
+    async fn test_populated_account_unchanged_resave_is_unchanged() {
+        let p = InMemoryPersistence::new();
+        checks::populated_account_unchanged_resave_is_unchanged(&p).await;
     }
 }

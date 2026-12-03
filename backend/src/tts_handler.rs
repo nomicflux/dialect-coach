@@ -185,7 +185,7 @@ mod tests {
     use dialect_coach_shared::ServerMessage;
     use dialect_coach_shared::models::TTSProviderType;
     use dialect_coach_shared::tts::TextToSpeechProvider;
-    use dialect_coach_shared::{Dialect, InviteCode, User, UserState};
+    use dialect_coach_shared::{Dialect, InviteCode, SaveGuard, SaveOutcome, User, UserState};
     use std::collections::HashMap;
     use tokio::sync::{Mutex, mpsc};
     use uuid::Uuid;
@@ -208,8 +208,8 @@ mod tests {
             Ok(())
         }
 
-        async fn save(&self, _user_state: &UserState) -> Result<()> {
-            Ok(())
+        async fn save(&self, _user_state: &UserState, _guard: &SaveGuard) -> Result<SaveOutcome> {
+            Ok(SaveOutcome::Saved { revision: 1 })
         }
 
         async fn load(&self, _user_id: Uuid) -> Result<Option<UserState>> {

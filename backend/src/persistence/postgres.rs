@@ -1,11 +1,11 @@
-use super::UserPersistence;
+use super::{UserPersistence, Verdict, answered, judged, saved_revision};
 use anyhow::{Result, anyhow};
 use dialect_coach_shared::{
-    CURRENT_USER_STATE_VERSION, InviteCode, UsageStats, User, UserState, UserStateVersion,
-    VersionedData, migrate_user_state_to_current,
+    CURRENT_USER_STATE_VERSION, InviteCode, SaveGuard, SaveOutcome, UsageStats, User, UserState,
+    UserStateVersion, VersionedData, migrate_user_state_to_current,
 };
 use serde_json::Value as JsonValue;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 pub struct PostgresPersistence {
@@ -39,6 +39,74 @@ fn deserialize_versioned_user_state(data: &JsonValue) -> Result<UserState> {
     // Pass raw JSON to migration, deserialize after
     migrate_user_state_to_current(wrapper.version, wrapper.data)
         .map_err(|e| anyhow::anyhow!("Migration failed: {}", e))
+}
+
+async fn lock_stored(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+) -> Result<Option<UserState>> {
+    let row = sqlx::query("SELECT data FROM user_states WHERE user_id = $1 FOR UPDATE")
+        .bind(user_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    row.map(|r| {
+        let data: JsonValue = r.get("data");
+        deserialize_versioned_user_state(&data)
+    })
+    .transpose()
+}
+
+fn version_label() -> Result<String> {
+    let version = serde_json::to_value(CURRENT_USER_STATE_VERSION)?;
+    let label = version.as_str();
+    label
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("Invalid version serialization"))
+}
+
+const INSERT_STATE: &str = "INSERT INTO user_states (user_id, data, version) VALUES ($1, $2, $3)";
+const KEEP_FIRST_SAVE: &str = " ON CONFLICT (user_id) DO NOTHING";
+const REPLACE_STATE: &str =
+    " ON CONFLICT (user_id) DO UPDATE SET data = $2, version = $3, updated_at = NOW()";
+
+fn write_sql(first_save: bool) -> String {
+    let conflict = if first_save {
+        KEEP_FIRST_SAVE
+    } else {
+        REPLACE_STATE
+    };
+    format!("{INSERT_STATE}{conflict}")
+}
+
+async fn write_state(
+    tx: &mut Transaction<'_, Postgres>,
+    state: &UserState,
+    first_save: bool,
+) -> Result<bool> {
+    let data = serialize_versioned_user_state(state)?;
+    let written = sqlx::query(&write_sql(first_save))
+        .bind(state.user_id)
+        .bind(&data)
+        .bind(version_label()?)
+        .execute(&mut **tx)
+        .await?;
+    Ok(written.rows_affected() == 1)
+}
+
+async fn write_if_accepted(
+    tx: &mut Transaction<'_, Postgres>,
+    incoming: &UserState,
+    guard: &SaveGuard,
+) -> Result<Option<u64>> {
+    let stored = lock_stored(tx, incoming.user_id).await?;
+    let verdict = judged(stored.as_ref(), incoming, guard);
+    let written = match &verdict {
+        Verdict::Write(next) | Verdict::Unchanged(next) => {
+            write_state(tx, next, stored.is_none()).await?
+        }
+        _ => false,
+    };
+    Ok(saved_revision(&verdict, written))
 }
 
 fn parse_user_from_row(r: &sqlx::postgres::PgRow) -> User {
@@ -80,30 +148,18 @@ impl UserPersistence for PostgresPersistence {
         Ok(())
     }
 
-    async fn save(&self, user_state: &UserState) -> Result<()> {
-        let mut clean = user_state.clone();
-        clean.usage_stats = UsageStats::default();
-
-        let user_id = user_state.user_id;
-        let data = serialize_versioned_user_state(&clean)?;
-
-        let version_val = serde_json::to_value(CURRENT_USER_STATE_VERSION)?;
-        let version_str = version_val
-            .as_str()
-            .ok_or_else(|| anyhow!("Invalid version serialization"))?;
-
-        sqlx::query(
-            "INSERT INTO user_states (user_id, data, version) VALUES ($1, $2, $3)
-             ON CONFLICT (user_id) DO UPDATE SET data = $2, version = $3, updated_at = NOW()",
-        )
-        .bind(user_id)
-        .bind(&data)
-        .bind(version_str)
-        .execute(&self.pool)
-        .await?;
-
-        tracing::debug!("Saved user state to postgres: {}", user_id);
-        Ok(())
+    async fn save(&self, user_state: &UserState, guard: &SaveGuard) -> Result<SaveOutcome> {
+        let mut tx = self.pool.begin().await?;
+        let saved = write_if_accepted(&mut tx, user_state, guard).await?;
+        match saved {
+            Some(_) => tx.commit().await?,
+            None => tx.rollback().await?,
+        }
+        tracing::debug!(
+            "Answered a user state save on postgres: {}",
+            user_state.user_id
+        );
+        answered(self, user_state.user_id, saved).await
     }
 
     async fn load(&self, user_id: Uuid) -> Result<Option<UserState>> {
@@ -314,5 +370,38 @@ impl UserPersistence for PostgresPersistence {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_version_label_is_the_current_version_name() {
+        assert_eq!(version_label().unwrap(), "V9SaveRevision");
+    }
+
+    #[test]
+    fn test_versioned_state_round_trips_with_its_revision() {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.revision = 7;
+        state.revised_by = Some(Uuid::new_v4());
+        let data = serialize_versioned_user_state(&state).unwrap();
+        assert_eq!(deserialize_versioned_user_state(&data).unwrap(), state);
+    }
+
+    #[test]
+    fn test_first_save_keeps_the_row_a_racing_first_save_inserted() {
+        let sql = write_sql(true);
+        assert!(sql.ends_with("ON CONFLICT (user_id) DO NOTHING"));
+        assert!(!sql.contains("DO UPDATE"));
+    }
+
+    #[test]
+    fn test_later_save_replaces_the_locked_row() {
+        let sql = write_sql(false);
+        assert!(sql.starts_with("INSERT INTO user_states"));
+        assert!(sql.contains("ON CONFLICT (user_id) DO UPDATE SET data = $2"));
     }
 }

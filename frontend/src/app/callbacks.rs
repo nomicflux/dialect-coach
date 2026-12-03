@@ -321,7 +321,7 @@ pub fn on_tts_toggle(
             session.dispatch(SessionAction::Domain(UserDomainAction::Settings(
                 SettingsAction::ToggleTTS,
             )));
-            app_state.dispatch(AppStateAction::NotifyTTSEnabled(new_value));
+            app_state.dispatch(AppStateAction::NotifyTTSEnabled(state.user_id, new_value));
         }
     })
 }
@@ -404,24 +404,33 @@ fn apply_sign_in(
     crate::utils::cookies::set_session_token(&token);
     ui_state.dispatch(UIStateAction::HideUserCreationPage);
     let (user_state, restored) = sign_in_state(user.id, server_state);
-    app_state.dispatch(AppStateAction::NotifyTTSEnabled(user_state.tts_enabled));
+    let tts = AppStateAction::NotifyTTSEnabled(user.id, user_state.tts_enabled);
     app_state.dispatch(AppStateAction::SetUser(user, token));
+    app_state.dispatch(tts);
     session.dispatch(SessionAction::Login(user_state));
-    if restored {
-        session.dispatch(SessionAction::MarkDirty);
+    if let Some(pages) = restored {
+        session.dispatch(SessionAction::Restored(pages));
     }
     app_state.dispatch(AppStateAction::CreateSession(Uuid::new_v4()));
 }
 
-/// The state to sign in with, and whether it holds changes this browser kept
-/// that the server never confirmed (they are then saved).
-fn sign_in_state(user_id: Uuid, server_state: UserState) -> (UserState, bool) {
+/// The state to sign in with, and the pages that kept it when it holds changes
+/// the server never confirmed (they are then saved).
+fn restore_from(
+    server_state: UserState,
+    unsaved: Option<(UserState, Vec<Uuid>)>,
+) -> (UserState, Option<Vec<Uuid>>) {
+    let pages = unsaved.as_ref().map(|(_, pages)| pages.clone());
+    let kept = unsaved.map(|(state, _)| state);
+    (persistence::prefer_unsaved(server_state, kept), pages)
+}
+
+fn sign_in_state(user_id: Uuid, server_state: UserState) -> (UserState, Option<Vec<Uuid>>) {
     let unsaved = persistence::load_user_state(user_id).unwrap_or_else(|e| {
         error!("Failed to read the kept state: {}", e);
         None
     });
-    let restored = unsaved.is_some();
-    (persistence::prefer_unsaved(server_state, unsaved), restored)
+    restore_from(server_state, unsaved)
 }
 
 pub fn on_signin_response(
@@ -759,5 +768,26 @@ mod tests {
         assert_eq!(chat_message(Reply::Chat(Box::new(msg.clone()))).id, msg.id);
         let refused = signed_in(Reply::SignedIn(Box::new(Err("nope".to_string()))));
         assert_eq!(refused.err(), Some("nope".to_string()));
+    }
+
+    #[test]
+    fn test_restore_from_names_the_pages_that_kept_the_changes() {
+        let (server, mut kept) = (
+            UserState::new(Uuid::new_v4()),
+            UserState::new(Uuid::new_v4()),
+        );
+        kept.tts_enabled = true;
+        let pages = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let (state, restored) = restore_from(server, Some((kept, pages.clone())));
+        assert!(state.tts_enabled);
+        assert_eq!(restored, Some(pages));
+    }
+
+    #[test]
+    fn test_restore_from_nothing_kept_signs_in_with_the_server_state() {
+        let server = UserState::new(Uuid::new_v4());
+        let (state, restored) = restore_from(server.clone(), None);
+        assert_eq!(state, server);
+        assert_eq!(restored, None);
     }
 }

@@ -3,7 +3,9 @@ use super::actions::{
 };
 use super::helpers::*;
 use dialect_coach_shared::UserState;
-use dialect_coach_shared::models::{BranchSettings, ConversationBranch};
+use dialect_coach_shared::models::{
+    BranchSettings, ConversationBranch, Dialect, Language, LanguageOptions,
+};
 use dialect_coach_shared::{AgentAnalysis, LearningGoal, LearningItem, LearningItemType};
 
 pub(crate) fn reduce_message(next: &mut UserState, action: MessageAction) {
@@ -346,127 +348,87 @@ pub(crate) fn reduce_plan(next: &mut UserState, action: PlanAction) {
 
 pub(crate) fn reduce_settings(next: &mut UserState, action: SettingsAction) {
     use SettingsAction::*;
-    use std::sync::Arc;
     match action {
-        ChangeDialect(dialect) => {
-            let current_dialect = next.active_branch_dialect();
-            if current_dialect != dialect {
-                next.selected_language = dialect.language();
-                find_or_create_branch_for_dialect(next, dialect);
-            }
-        }
-        ChangeLanguage(language) => {
-            let old_language = next.selected_language;
-            if old_language != language {
-                next.selected_language = language;
-
-                let dialect = next
-                    .branches
-                    .iter()
-                    .filter(|b| b.dialect.language() == language)
-                    .max_by_key(|b| b.created_at)
-                    .map(|b| b.dialect)
-                    .or_else(|| {
-                        UserState::default_dialect_for_language(
-                            language,
-                            next.show_experimental_dialects,
-                        )
-                    });
-
-                if let Some(dialect) = dialect {
-                    find_or_create_branch_for_dialect(next, dialect);
-                } else {
-                    log::warn!("No dialect found for language: {:?}", language);
-                }
-            }
-        }
-        ChangeFormality(formality) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.formality = formality;
-            }
-        }
-        ChangeTeachingMode(tm) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.teaching_mode = tm;
-            }
-        }
-        UpdateGender(gender) => {
-            next.user_gender = gender;
-        }
-        UpdateLevel(level) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.language_level = level;
-            }
-        }
-        ToggleTTS => {
-            next.tts_enabled = !next.tts_enabled;
-        }
-        ToggleExperimentalDialects => {
-            next.show_experimental_dialects = !next.show_experimental_dialects;
-        }
-        CycleDialect => {
-            let old_dialect = next.active_branch_dialect();
-            let old_language = old_dialect.language();
-            let new_dialect = cycle_dialect(next);
-            let new_language = new_dialect.language();
-
-            if old_dialect != new_dialect {
-                if old_language != new_language {
-                    create_new_branch_for_language(next, new_dialect);
-                } else if let Some(branch) = Arc::make_mut(&mut next.branches)
-                    .iter_mut()
-                    .find(|b| b.id == next.active_branch_id)
-                {
-                    branch.dialect = new_dialect;
-                }
-            }
-        }
-        CycleFormality => {
-            let current = next.active_branch_settings().formality;
-            let new_formality = cycle_formality(current);
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.formality = new_formality;
-            }
-        }
-        CycleTeachingMode(is_admin) => {
-            let current = next.active_branch_settings().teaching_mode;
-            let new_mode = cycle_teaching_mode(current, is_admin);
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.teaching_mode = new_mode;
-            }
-        }
-        SetArabicScript(script) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.language_options.arabic_script = script;
-            }
-        }
-        SetJapaneseScript(script) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-            {
-                branch.settings.language_options.japanese_script = script;
-            }
-        }
+        ChangeDialect(dialect) => change_dialect(next, dialect),
+        ChangeLanguage(language) => change_language(next, language),
+        ChangeFormality(f) => update_active_branch(next, |b| b.settings.formality = f),
+        ChangeTeachingMode(tm) => update_active_branch(next, |b| b.settings.teaching_mode = tm),
+        UpdateGender(gender) => next.user_gender = gender,
+        UpdateLevel(level) => update_active_branch(next, |b| b.settings.language_level = level),
+        ToggleTTS => next.tts_enabled ^= true,
+        ToggleExperimentalDialects => next.show_experimental_dialects ^= true,
+        CycleDialect => cycle_active_dialect(next),
+        CycleFormality => cycle_active_formality(next),
+        CycleTeachingMode(is_admin) => cycle_active_teaching_mode(next, is_admin),
+        SetArabicScript(s) => update_language_options(next, |o| o.arabic_script = s),
+        SetJapaneseScript(s) => update_language_options(next, |o| o.japanese_script = s),
+        SetPersianScript(s) => update_language_options(next, |o| o.persian_script = s),
     }
+}
+
+fn update_language_options(next: &mut UserState, update: impl FnOnce(&mut LanguageOptions)) {
+    update_active_branch(next, |b| update(&mut b.settings.language_options));
+}
+
+fn update_active_branch(next: &mut UserState, update: impl FnOnce(&mut ConversationBranch)) {
+    if let Some(branch) = std::sync::Arc::make_mut(&mut next.branches)
+        .iter_mut()
+        .find(|b| b.id == next.active_branch_id)
+    {
+        update(branch);
+    }
+}
+
+fn change_dialect(next: &mut UserState, dialect: Dialect) {
+    if next.active_branch_dialect() != dialect {
+        next.selected_language = dialect.language();
+        find_or_create_branch_for_dialect(next, dialect);
+    }
+}
+
+fn change_language(next: &mut UserState, language: Language) {
+    if next.selected_language == language {
+        return;
+    }
+    next.selected_language = language;
+    match preferred_dialect_for_language(next, language) {
+        Some(dialect) => find_or_create_branch_for_dialect(next, dialect),
+        None => log::warn!("No dialect found for language: {:?}", language),
+    }
+}
+
+fn preferred_dialect_for_language(next: &UserState, language: Language) -> Option<Dialect> {
+    next.branches
+        .iter()
+        .filter(|b| b.dialect.language() == language)
+        .max_by_key(|b| b.created_at)
+        .map(|b| b.dialect)
+        .or_else(|| {
+            UserState::default_dialect_for_language(language, next.show_experimental_dialects)
+        })
+}
+
+fn cycle_active_dialect(next: &mut UserState) {
+    let old_dialect = next.active_branch_dialect();
+    let new_dialect = cycle_dialect(next);
+    if old_dialect == new_dialect {
+        return;
+    }
+    if old_dialect.language() != new_dialect.language() {
+        create_new_branch_for_language(next, new_dialect);
+    } else {
+        update_active_branch(next, |b| b.dialect = new_dialect);
+    }
+}
+
+fn cycle_active_formality(next: &mut UserState) {
+    let new_formality = cycle_formality(next.active_branch_settings().formality);
+    update_active_branch(next, |b| b.settings.formality = new_formality);
+}
+
+fn cycle_active_teaching_mode(next: &mut UserState, is_admin: bool) {
+    let new_mode = cycle_teaching_mode(next.active_branch_settings().teaching_mode, is_admin);
+    update_active_branch(next, |b| b.settings.teaching_mode = new_mode);
 }
 
 pub(crate) fn apply_user_state_action(state: &UserState, action: UserStateAction) -> UserState {
@@ -683,6 +645,20 @@ mod tests {
     use dialect_coach_shared::{LanguagePlan, Mistake, PlanContent, PlanStep, StepType};
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn test_preferred_dialect_prefers_existing_branch_then_default() {
+        let state = UserState::new(Uuid::new_v4());
+        let existing = state.active_branch_dialect();
+        assert_eq!(
+            preferred_dialect_for_language(&state, existing.language()),
+            Some(existing)
+        );
+        assert_eq!(
+            preferred_dialect_for_language(&state, Language::Persian),
+            Some(Dialect::PersianTehrani)
+        );
+    }
 
     #[test]
     fn test_promote_plan_items() {

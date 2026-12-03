@@ -4,29 +4,32 @@ use crate::app::app_state::{
 };
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
-    ArabicScript, Dialect, Formality, JapaneseScript, Language, LanguageLevel, TeachingMode,
-    UserGender,
+    ArabicScript, Dialect, Formality, JapaneseScript, Language, LanguageLevel, PersianScript,
+    TeachingMode, UserGender,
 };
 use log::info;
 use std::rc::Rc;
 use uuid::Uuid;
 use yew::prelude::*;
 
+pub fn language_from_value(value: &str) -> Language {
+    match value {
+        "arabic" => Language::Arabic,
+        "french" => Language::French,
+        "english" => Language::English,
+        "japanese" => Language::Japanese,
+        "malay" => Language::Malay,
+        "turkish" => Language::Turkish,
+        "swahili" => Language::Swahili,
+        "persian" => Language::Persian,
+        _ => Language::Spanish,
+    }
+}
+
 pub fn on_language_change(dispatch: Callback<UserDomainAction>) -> Callback<Event> {
     Callback::from(move |e: Event| {
         if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
-            let value = select.value();
-            let lang = match value.as_str() {
-                "spanish" => Language::Spanish,
-                "arabic" => Language::Arabic,
-                "french" => Language::French,
-                "english" => Language::English,
-                "japanese" => Language::Japanese,
-                "malay" => Language::Malay,
-                "turkish" => Language::Turkish,
-                "swahili" => Language::Swahili,
-                _ => Language::Spanish,
-            };
+            let lang = language_from_value(&select.value());
             dispatch.emit(UserDomainAction::Settings(SettingsAction::ChangeLanguage(
                 lang,
             )));
@@ -222,6 +225,26 @@ pub fn on_japanese_script_change(dispatch: Callback<UserDomainAction>) -> Callba
     })
 }
 
+pub fn persian_script_from_value(value: &str) -> PersianScript {
+    match value {
+        "nastaliq" => PersianScript::Nastaliq,
+        "latin" => PersianScript::Latin,
+        "fully_voweled" => PersianScript::FullyVoweled,
+        _ => PersianScript::Naskh,
+    }
+}
+
+pub fn on_persian_script_change(dispatch: Callback<UserDomainAction>) -> Callback<Event> {
+    Callback::from(move |e: Event| {
+        if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+            let script = persian_script_from_value(&select.value());
+            dispatch.emit(UserDomainAction::Settings(
+                SettingsAction::SetPersianScript(script),
+            ));
+        }
+    })
+}
+
 pub fn on_create_branch(dispatch: Callback<UserDomainAction>) -> Callback<Uuid> {
     Callback::from(move |message_id: Uuid| {
         info!("Creating branch from message: {}", message_id);
@@ -264,4 +287,41 @@ pub fn on_activate_step(dispatch: Callback<UserDomainAction>) -> Callback<Uuid> 
         info!("Activating step for plan: {}", plan_id);
         dispatch.emit(UserDomainAction::Plan(PlanAction::ActivateStep(plan_id)));
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_from_value_maps_every_option_value() {
+        for (value, language) in [
+            ("spanish", Language::Spanish),
+            ("arabic", Language::Arabic),
+            ("french", Language::French),
+            ("english", Language::English),
+            ("japanese", Language::Japanese),
+            ("malay", Language::Malay),
+            ("turkish", Language::Turkish),
+            ("swahili", Language::Swahili),
+            ("persian", Language::Persian),
+        ] {
+            assert_eq!(language_from_value(value), language);
+        }
+        assert_eq!(language_from_value("unknown"), Language::Spanish);
+    }
+
+    #[test]
+    fn persian_script_from_value_maps_every_option_value() {
+        assert_eq!(persian_script_from_value("naskh"), PersianScript::Naskh);
+        assert_eq!(
+            persian_script_from_value("nastaliq"),
+            PersianScript::Nastaliq
+        );
+        assert_eq!(persian_script_from_value("latin"), PersianScript::Latin);
+        assert_eq!(
+            persian_script_from_value("fully_voweled"),
+            PersianScript::FullyVoweled
+        );
+    }
 }

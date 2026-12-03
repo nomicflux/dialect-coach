@@ -123,6 +123,8 @@ type Waiter = oneshot::Sender<Result<Reply, RequestError>>;
 
 struct Shell {
     url: String,
+    tab: Uuid,
+    seq: u64,
     events: ConnectionEvents,
     link: LinkState,
     waiters: HashMap<RequestId, Waiter>,
@@ -165,6 +167,8 @@ impl Connection {
     pub fn new(url: &str) -> Self {
         Self(Rc::new(RefCell::new(Shell {
             url: url.to_string(),
+            tab: Uuid::new_v4(),
+            seq: 0,
             events: ConnectionEvents::default(),
             link: LinkState::default(),
             waiters: HashMap::new(),
@@ -173,6 +177,16 @@ impl Connection {
             watchdog: None,
             online: None,
         })))
+    }
+
+    pub fn tab(&self) -> Uuid {
+        self.0.borrow().tab
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        let mut shell = self.0.borrow_mut();
+        shell.seq += 1;
+        shell.seq
     }
 
     pub fn set_events(&self, events: ConnectionEvents) {
@@ -490,5 +504,24 @@ mod tests {
         assert_eq!(link.opened().lost.len(), 1);
         link.dropped();
         assert!(link.opened().lost.is_empty());
+    }
+
+    #[test]
+    fn test_each_connection_is_one_tab_for_its_whole_life() {
+        let connection = Connection::new("ws://localhost/ws");
+        assert_eq!(connection.clone().tab(), connection.tab());
+        assert_ne!(Connection::new("ws://localhost/ws").tab(), connection.tab());
+    }
+
+    #[test]
+    fn test_save_counter_increases_with_every_save_and_is_shared_by_clones() {
+        let connection = Connection::new("ws://localhost/ws");
+        let seqs = [
+            connection.next_seq(),
+            connection.clone().next_seq(),
+            connection.next_seq(),
+        ];
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(Connection::new("ws://localhost/ws").next_seq(), 1);
     }
 }

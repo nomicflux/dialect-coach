@@ -1,7 +1,7 @@
 use super::{
     AIActionRequest, AuthCredentials, Dialect, EnrichRequest, EnrichResponse, GrammarRequest,
-    GrammarResponse, InitialUserSettings, Message, TranslateRequest, TranslateResponse, UsageStats,
-    User, UserMessageWithContext, UserState, plan::import::SimpleImportLanguagePlan,
+    GrammarResponse, InitialUserSettings, Message, SaveGuard, TranslateRequest, TranslateResponse,
+    UsageStats, User, UserMessageWithContext, UserState, plan::import::SimpleImportLanguagePlan,
 };
 use crate::tts::TtsRequest;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,10 @@ pub struct ClientEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClientMessage {
     Account(AccountRequest),
-    SaveUserState(Box<UserState>),
+    SaveUserState {
+        state: Box<UserState>,
+        guard: SaveGuard,
+    },
     /// Answered in the order sent, one at a time.
     Chat(ChatRequest),
     /// Each answered in its own task, so a slow one holds up nothing.
@@ -110,6 +113,12 @@ pub enum EnrichFailure {
     Server,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SaveOutcome {
+    Saved { revision: u64 },
+    Stale(Box<UserState>),
+}
+
 /// Everything the server sends on the connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerMessage {
@@ -131,7 +140,7 @@ pub enum Reply {
     SignedIn(Box<SignInResult>),
     /// Renewed token and current usage.
     Reattached(Result<(String, UsageStats), String>),
-    UserStateSaved(Result<(), String>),
+    UserStateSaved(Result<SaveOutcome, String>),
     /// Answers every ChatRequest (success or error message).
     Chat(Box<Message>),
     Translated(TranslateResponse),
@@ -212,9 +221,22 @@ mod tests {
     }
 
     #[test]
-    fn test_state_and_chat_requests_round_trip() {
+    fn test_save_request_round_trips() {
         let state = UserState::new(Uuid::new_v4());
-        assert_round_trip(&envelope(ClientMessage::SaveUserState(Box::new(state))));
+        let guard = SaveGuard {
+            tab: Uuid::new_v4(),
+            restores: vec![Uuid::new_v4(), Uuid::new_v4()],
+            seq: 3,
+        };
+        let save = ClientMessage::SaveUserState {
+            state: Box::new(state),
+            guard,
+        };
+        assert_round_trip(&envelope(save));
+    }
+
+    #[test]
+    fn test_chat_requests_round_trip() {
         let msg = Message::user_message("Hola".into(), metadata(), None);
         let chat = UserMessageWithContext::builder(Uuid::new_v4(), msg).build();
         assert_round_trip(&envelope(ClientMessage::Chat(ChatRequest::Message(
@@ -244,7 +266,13 @@ mod tests {
 
     #[test]
     fn test_other_replies_and_push_round_trip() {
-        assert_round_trip(&reply(Reply::UserStateSaved(Ok(()))));
+        assert_round_trip(&reply(Reply::UserStateSaved(Ok(SaveOutcome::Saved {
+            revision: 4,
+        }))));
+        let stored = Box::new(UserState::new(Uuid::new_v4()));
+        assert_round_trip(&reply(Reply::UserStateSaved(Ok(SaveOutcome::Stale(
+            stored,
+        )))));
         assert_round_trip(&reply(Reply::UserStateSaved(Err("db down".into()))));
         let response = AgentResponse::from("¡Hola!");
         let msg = Message::agent_message(response, metadata(), None);

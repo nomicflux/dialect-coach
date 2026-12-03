@@ -2,11 +2,13 @@ use crate::app::app_state::SettingsAction;
 use crate::app::app_state::user::UserDomainAction;
 use crate::app::user_state_callbacks::{
     on_arabic_script_change, on_dialect_change, on_formality_change, on_japanese_script_change,
-    on_language_change, on_language_level_change, on_teaching_mode_change, on_user_gender_change,
+    on_language_change, on_language_level_change, on_persian_script_change,
+    on_teaching_mode_change, on_user_gender_change,
 };
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
-    ArabicScript, Formality, JapaneseScript, Language, LanguageLevel, TeachingMode, UserGender,
+    ArabicScript, Formality, JapaneseScript, Language, LanguageLevel, LanguageOption,
+    PersianScript, TeachingMode, UserGender,
 };
 use std::rc::Rc;
 use yew::prelude::*;
@@ -66,6 +68,7 @@ fn render_language_field(user: &UserState, dispatch: Callback<UserDomainAction>)
                 <option value="malay" selected={user.selected_language == Language::Malay}>{"Indonesian / Malay"}</option>
                 <option value="turkish" selected={user.selected_language == Language::Turkish}>{"Turkish"}</option>
                 <option value="swahili" selected={user.selected_language == Language::Swahili}>{"Kiswahili"}</option>
+                <option value="persian" selected={user.selected_language == Language::Persian}>{"Persian"}</option>
             </select>
         </div>
     }
@@ -230,11 +233,31 @@ fn render_japanese_script(user: &UserState, dispatch: Callback<UserDomainAction>
     }
 }
 
+fn render_persian_script(user: &UserState, dispatch: Callback<UserDomainAction>) -> Html {
+    let script = user
+        .active_branch_settings()
+        .language_options
+        .persian_script;
+    html! {
+        <div class="panel-field">
+            <label for="persian-script-select">{"Script:"}</label>
+            <select id="persian-script-select" onchange={on_persian_script_change(dispatch)} value={script.to_string()}>
+                <option value="naskh" selected={script == PersianScript::Naskh}>{"Naskh"}</option>
+                <option value="nastaliq" selected={script == PersianScript::Nastaliq}>{"Nasta'liq"}</option>
+                <option value="latin" selected={script == PersianScript::Latin}>{"Latin (Romanized)"}</option>
+                <option value="fully_voweled" selected={script == PersianScript::FullyVoweled}>{"Fully Voweled (with Diacritics)"}</option>
+            </select>
+        </div>
+    }
+}
+
 fn render_display_options(props: &SettingsProps) -> Html {
-    let field = match props.user.selected_language {
-        Language::Arabic => render_arabic_script(&props.user, props.dispatch.clone()),
-        Language::Japanese => render_japanese_script(&props.user, props.dispatch.clone()),
-        _ => return html! {},
+    let dispatch = props.dispatch.clone();
+    let field = match props.user.current_language_option() {
+        Some(LanguageOption::Arabic(_)) => render_arabic_script(&props.user, dispatch),
+        Some(LanguageOption::Japanese(_)) => render_japanese_script(&props.user, dispatch),
+        Some(LanguageOption::Persian(_)) => render_persian_script(&props.user, dispatch),
+        Some(LanguageOption::TajikCyrillic) | None => return html! {},
     };
     html! {
         <div class="panel-section">

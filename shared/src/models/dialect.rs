@@ -95,232 +95,238 @@ pub enum Dialect {
     SwahiliNairobi,
     #[serde(rename = "swahili_kiunguja")]
     SwahiliKiunguja,
+
+    // Persian dialects
+    #[serde(rename = "persian_tehrani")]
+    PersianTehrani,
+    #[serde(rename = "persian_dari")]
+    PersianDari,
+    #[serde(rename = "persian_tajik")]
+    PersianTajik,
+}
+
+type DialectEntry = (Dialect, &'static str, &'static str);
+
+const SPANISH_DIALECTS: [DialectEntry; 7] = [
+    (
+        Dialect::SpanishMexican,
+        "spanish_mexican",
+        "Mexican Spanish",
+    ),
+    (
+        Dialect::SpanishCastilian,
+        "spanish_castilian",
+        "Castilian Spanish",
+    ),
+    (
+        Dialect::SpanishArgentinian,
+        "spanish_argentinian",
+        "Argentinian Spanish",
+    ),
+    (Dialect::SpanishCuban, "spanish_cuban", "Cuban Spanish"),
+    (
+        Dialect::SpanishChilean,
+        "spanish_chilean",
+        "Chilean Spanish",
+    ),
+    (
+        Dialect::SpanishColombian,
+        "spanish_colombian",
+        "Colombian Spanish",
+    ),
+    (
+        Dialect::SpanishAndalusian,
+        "spanish_andalusian",
+        "Andalusian Spanish",
+    ),
+];
+
+const ARABIC_DIALECTS: [DialectEntry; 6] = [
+    (
+        Dialect::ArabicEgyptian,
+        "arabic_egyptian",
+        "Egyptian Arabic",
+    ),
+    (
+        Dialect::ArabicLevantine,
+        "arabic_levantine",
+        "Levantine Arabic",
+    ),
+    (Dialect::ArabicGulf, "arabic_gulf", "Gulf Arabic"),
+    (
+        Dialect::ArabicMaghrebi,
+        "arabic_maghrebi",
+        "Maghrebi Arabic",
+    ),
+    (Dialect::ArabicIraqi, "arabic_iraqi", "Iraqi Arabic"),
+    (Dialect::ArabicMSA, "arabic_msa", "Modern Standard Arabic"),
+];
+
+const FRENCH_DIALECTS: [DialectEntry; 6] = [
+    (
+        Dialect::FrenchQuebecois,
+        "french_quebecois",
+        "Quebec French",
+    ),
+    (
+        Dialect::FrenchParisian,
+        "french_parisian",
+        "Parisian French",
+    ),
+    (Dialect::FrenchSwiss, "french_swiss", "Swiss French"),
+    (Dialect::FrenchBelgian, "french_belgian", "Belgian French"),
+    (Dialect::FrenchAfrican, "french_african", "African French"),
+    (Dialect::FrenchChti, "french_chti", "Ch'ti French"),
+];
+
+const ENGLISH_DIALECTS: [DialectEntry; 6] = [
+    (
+        Dialect::EnglishGeneralAmerican,
+        "english_general_american",
+        "General American",
+    ),
+    (Dialect::EnglishRP, "english_rp", "British English (RP)"),
+    (
+        Dialect::EnglishAustralian,
+        "english_australian",
+        "Australian English",
+    ),
+    (Dialect::EnglishIrish, "english_irish", "Irish English"),
+    (
+        Dialect::EnglishScottish,
+        "english_scottish",
+        "Scottish English",
+    ),
+    (
+        Dialect::EnglishSouthAfrican,
+        "english_south_african",
+        "South African English",
+    ),
+];
+
+const JAPANESE_DIALECTS: [DialectEntry; 5] = [
+    (Dialect::JapaneseTokyo, "japanese_tokyo", "Tokyo Japanese"),
+    (
+        Dialect::JapaneseKansai,
+        "japanese_kansai",
+        "Kansai Japanese",
+    ),
+    (
+        Dialect::JapaneseTohoku,
+        "japanese_tohoku",
+        "Tohoku Japanese",
+    ),
+    (
+        Dialect::JapaneseKyushu,
+        "japanese_kyushu",
+        "Kyushu Japanese",
+    ),
+    (
+        Dialect::JapaneseHokkaido,
+        "japanese_hokkaido",
+        "Hokkaido Japanese",
+    ),
+];
+
+const MALAY_DIALECTS: [DialectEntry; 2] = [
+    (Dialect::MalayJakarta, "malay_jakarta", "Jakarta Indonesian"),
+    (
+        Dialect::MalayJohorRiau,
+        "malay_johor_riau",
+        "Johor-Riau Malay",
+    ),
+];
+
+const TURKISH_DIALECTS: [DialectEntry; 2] = [
+    (
+        Dialect::TurkishIstanbul,
+        "turkish_istanbul",
+        "Istanbul Turkish",
+    ),
+    (
+        Dialect::TurkishCypriot,
+        "turkish_cypriot",
+        "Cypriot Turkish",
+    ),
+];
+
+const SWAHILI_DIALECTS: [DialectEntry; 2] = [
+    (
+        Dialect::SwahiliNairobi,
+        "swahili_nairobi",
+        "Nairobi Kiswahili",
+    ),
+    (
+        Dialect::SwahiliKiunguja,
+        "swahili_kiunguja",
+        "Zanzibar Kiswahili (Kiunguja)",
+    ),
+];
+
+const PERSIAN_DIALECTS: [DialectEntry; 3] = [
+    (
+        Dialect::PersianTehrani,
+        "persian_tehrani",
+        "Tehrani Persian",
+    ),
+    (Dialect::PersianDari, "persian_dari", "Dari (Kabuli)"),
+    (Dialect::PersianTajik, "persian_tajik", "Tajik"),
+];
+
+fn dialect_entries(language: Language) -> &'static [DialectEntry] {
+    match language {
+        Language::Spanish => &SPANISH_DIALECTS,
+        Language::Arabic => &ARABIC_DIALECTS,
+        Language::French => &FRENCH_DIALECTS,
+        Language::English => &ENGLISH_DIALECTS,
+        Language::Japanese => &JAPANESE_DIALECTS,
+        Language::Malay => &MALAY_DIALECTS,
+        Language::Turkish => &TURKISH_DIALECTS,
+        Language::Swahili => &SWAHILI_DIALECTS,
+        Language::Persian => &PERSIAN_DIALECTS,
+    }
+}
+
+fn all_dialect_entries() -> impl Iterator<Item = &'static DialectEntry> {
+    Language::all().into_iter().flat_map(dialect_entries)
 }
 
 impl Dialect {
+    fn entry(&self) -> &'static DialectEntry {
+        all_dialect_entries()
+            .find(|entry| entry.0 == *self)
+            .expect("every dialect is listed in its language's table")
+    }
+
     /// Get the language this dialect belongs to
     pub fn language(&self) -> Language {
-        match self {
-            Self::SpanishMexican
-            | Self::SpanishCastilian
-            | Self::SpanishArgentinian
-            | Self::SpanishCuban
-            | Self::SpanishChilean
-            | Self::SpanishColombian
-            | Self::SpanishAndalusian => Language::Spanish,
-
-            Self::ArabicEgyptian
-            | Self::ArabicLevantine
-            | Self::ArabicGulf
-            | Self::ArabicMaghrebi
-            | Self::ArabicIraqi
-            | Self::ArabicMSA => Language::Arabic,
-
-            Self::FrenchQuebecois
-            | Self::FrenchParisian
-            | Self::FrenchSwiss
-            | Self::FrenchBelgian
-            | Self::FrenchAfrican
-            | Self::FrenchChti => Language::French,
-
-            Self::EnglishGeneralAmerican
-            | Self::EnglishRP
-            | Self::EnglishAustralian
-            | Self::EnglishIrish
-            | Self::EnglishScottish
-            | Self::EnglishSouthAfrican => Language::English,
-
-            Self::JapaneseTokyo
-            | Self::JapaneseKansai
-            | Self::JapaneseTohoku
-            | Self::JapaneseKyushu
-            | Self::JapaneseHokkaido => Language::Japanese,
-
-            Self::MalayJakarta | Self::MalayJohorRiau => Language::Malay,
-
-            Self::TurkishIstanbul | Self::TurkishCypriot => Language::Turkish,
-
-            Self::SwahiliNairobi | Self::SwahiliKiunguja => Language::Swahili,
-        }
+        Language::all()
+            .into_iter()
+            .find(|language| dialect_entries(*language).iter().any(|e| e.0 == *self))
+            .expect("every dialect is listed in its language's table")
     }
 
     /// Get the machine-readable identifier (matches serde name)
     /// Used for database storage and filtering
     pub fn id(&self) -> &'static str {
-        match self {
-            Self::SpanishMexican => "spanish_mexican",
-            Self::SpanishCastilian => "spanish_castilian",
-            Self::SpanishArgentinian => "spanish_argentinian",
-            Self::SpanishCuban => "spanish_cuban",
-            Self::SpanishChilean => "spanish_chilean",
-            Self::SpanishColombian => "spanish_colombian",
-            Self::SpanishAndalusian => "spanish_andalusian",
-
-            Self::ArabicEgyptian => "arabic_egyptian",
-            Self::ArabicLevantine => "arabic_levantine",
-            Self::ArabicGulf => "arabic_gulf",
-            Self::ArabicMaghrebi => "arabic_maghrebi",
-            Self::ArabicIraqi => "arabic_iraqi",
-            Self::ArabicMSA => "arabic_msa",
-
-            Self::FrenchQuebecois => "french_quebecois",
-            Self::FrenchParisian => "french_parisian",
-            Self::FrenchSwiss => "french_swiss",
-            Self::FrenchBelgian => "french_belgian",
-            Self::FrenchAfrican => "french_african",
-            Self::FrenchChti => "french_chti",
-
-            Self::EnglishGeneralAmerican => "english_general_american",
-            Self::EnglishRP => "english_rp",
-            Self::EnglishAustralian => "english_australian",
-            Self::EnglishIrish => "english_irish",
-            Self::EnglishScottish => "english_scottish",
-            Self::EnglishSouthAfrican => "english_south_african",
-
-            Self::JapaneseTokyo => "japanese_tokyo",
-            Self::JapaneseKansai => "japanese_kansai",
-            Self::JapaneseTohoku => "japanese_tohoku",
-            Self::JapaneseKyushu => "japanese_kyushu",
-            Self::JapaneseHokkaido => "japanese_hokkaido",
-
-            Self::MalayJakarta => "malay_jakarta",
-            Self::MalayJohorRiau => "malay_johor_riau",
-
-            Self::TurkishIstanbul => "turkish_istanbul",
-            Self::TurkishCypriot => "turkish_cypriot",
-
-            Self::SwahiliNairobi => "swahili_nairobi",
-            Self::SwahiliKiunguja => "swahili_kiunguja",
-        }
+        self.entry().1
     }
 
     /// Get the human-readable name of the dialect
     pub fn name(&self) -> &'static str {
+        self.entry().2
+    }
+
+    /// Get the `lang` attribute code for text in this dialect
+    pub fn lang_code(&self) -> &'static str {
         match self {
-            Self::SpanishMexican => "Mexican Spanish",
-            Self::SpanishCastilian => "Castilian Spanish",
-            Self::SpanishArgentinian => "Argentinian Spanish",
-            Self::SpanishCuban => "Cuban Spanish",
-            Self::SpanishChilean => "Chilean Spanish",
-            Self::SpanishColombian => "Colombian Spanish",
-            Self::SpanishAndalusian => "Andalusian Spanish",
-
-            Self::ArabicEgyptian => "Egyptian Arabic",
-            Self::ArabicLevantine => "Levantine Arabic",
-            Self::ArabicGulf => "Gulf Arabic",
-            Self::ArabicMaghrebi => "Maghrebi Arabic",
-            Self::ArabicIraqi => "Iraqi Arabic",
-            Self::ArabicMSA => "Modern Standard Arabic",
-
-            Self::FrenchQuebecois => "Quebec French",
-            Self::FrenchParisian => "Parisian French",
-            Self::FrenchSwiss => "Swiss French",
-            Self::FrenchBelgian => "Belgian French",
-            Self::FrenchAfrican => "African French",
-            Self::FrenchChti => "Ch'ti French",
-
-            Self::EnglishGeneralAmerican => "General American",
-            Self::EnglishRP => "British English (RP)",
-            Self::EnglishAustralian => "Australian English",
-            Self::EnglishIrish => "Irish English",
-            Self::EnglishScottish => "Scottish English",
-            Self::EnglishSouthAfrican => "South African English",
-
-            Self::JapaneseTokyo => "Tokyo Japanese",
-            Self::JapaneseKansai => "Kansai Japanese",
-            Self::JapaneseTohoku => "Tohoku Japanese",
-            Self::JapaneseKyushu => "Kyushu Japanese",
-            Self::JapaneseHokkaido => "Hokkaido Japanese",
-
-            Self::MalayJakarta => "Jakarta Indonesian",
-            Self::MalayJohorRiau => "Johor-Riau Malay",
-
-            Self::TurkishIstanbul => "Istanbul Turkish",
-            Self::TurkishCypriot => "Cypriot Turkish",
-
-            Self::SwahiliNairobi => "Nairobi Kiswahili",
-            Self::SwahiliKiunguja => "Zanzibar Kiswahili (Kiunguja)",
+            Self::PersianTajik => "tg",
+            _ => self.language().code(),
         }
-    }
-
-    fn all_spanish_dialects() -> Vec<Dialect> {
-        vec![
-            Self::SpanishMexican,
-            Self::SpanishCastilian,
-            Self::SpanishArgentinian,
-            Self::SpanishCuban,
-            Self::SpanishChilean,
-            Self::SpanishColombian,
-            Self::SpanishAndalusian,
-        ]
-    }
-
-    fn all_arabic_dialects() -> Vec<Dialect> {
-        vec![
-            Self::ArabicEgyptian,
-            Self::ArabicLevantine,
-            Self::ArabicGulf,
-            Self::ArabicMaghrebi,
-            Self::ArabicIraqi,
-            Self::ArabicMSA,
-        ]
-    }
-
-    fn all_french_dialects() -> Vec<Dialect> {
-        vec![
-            Self::FrenchQuebecois,
-            Self::FrenchParisian,
-            Self::FrenchSwiss,
-            Self::FrenchBelgian,
-            Self::FrenchAfrican,
-            Self::FrenchChti,
-        ]
-    }
-
-    fn all_english_dialects() -> Vec<Dialect> {
-        vec![
-            Self::EnglishGeneralAmerican,
-            Self::EnglishRP,
-            Self::EnglishAustralian,
-            Self::EnglishIrish,
-            Self::EnglishScottish,
-            Self::EnglishSouthAfrican,
-        ]
-    }
-
-    fn all_japanese_dialects() -> Vec<Dialect> {
-        vec![
-            Self::JapaneseTokyo,
-            Self::JapaneseKansai,
-            Self::JapaneseTohoku,
-            Self::JapaneseKyushu,
-            Self::JapaneseHokkaido,
-        ]
-    }
-
-    fn all_malay_dialects() -> Vec<Dialect> {
-        vec![Self::MalayJakarta, Self::MalayJohorRiau]
-    }
-
-    fn all_turkish_dialects() -> Vec<Dialect> {
-        vec![Self::TurkishIstanbul, Self::TurkishCypriot]
-    }
-
-    fn all_swahili_dialects() -> Vec<Dialect> {
-        vec![Self::SwahiliNairobi, Self::SwahiliKiunguja]
     }
 
     pub fn all_dialects_for_language(language: Language) -> Vec<Dialect> {
-        match language {
-            Language::Spanish => Self::all_spanish_dialects(),
-            Language::Arabic => Self::all_arabic_dialects(),
-            Language::French => Self::all_french_dialects(),
-            Language::English => Self::all_english_dialects(),
-            Language::Japanese => Self::all_japanese_dialects(),
-            Language::Malay => Self::all_malay_dialects(),
-            Language::Turkish => Self::all_turkish_dialects(),
-            Language::Swahili => Self::all_swahili_dialects(),
-        }
+        dialect_entries(language).iter().map(|e| e.0).collect()
     }
 
     /// Get all dialects for a specific language, optionally filtered by feature availability
@@ -339,88 +345,13 @@ impl Dialect {
 
     /// Get all supported dialects
     pub fn all() -> Vec<Dialect> {
-        vec![
-            Self::SpanishMexican,
-            Self::SpanishCastilian,
-            Self::SpanishArgentinian,
-            Self::SpanishCuban,
-            Self::SpanishChilean,
-            Self::SpanishColombian,
-            Self::SpanishAndalusian,
-            Self::ArabicEgyptian,
-            Self::ArabicLevantine,
-            Self::ArabicGulf,
-            Self::ArabicMaghrebi,
-            Self::ArabicIraqi,
-            Self::ArabicMSA,
-            Self::FrenchQuebecois,
-            Self::FrenchParisian,
-            Self::FrenchSwiss,
-            Self::FrenchBelgian,
-            Self::FrenchAfrican,
-            Self::FrenchChti,
-            Self::EnglishGeneralAmerican,
-            Self::EnglishRP,
-            Self::EnglishAustralian,
-            Self::EnglishIrish,
-            Self::EnglishScottish,
-            Self::EnglishSouthAfrican,
-            Self::JapaneseTokyo,
-            Self::JapaneseKansai,
-            Self::JapaneseTohoku,
-            Self::JapaneseKyushu,
-            Self::JapaneseHokkaido,
-            Self::MalayJakarta,
-            Self::MalayJohorRiau,
-            Self::TurkishIstanbul,
-            Self::TurkishCypriot,
-            Self::SwahiliNairobi,
-            Self::SwahiliKiunguja,
-        ]
+        all_dialect_entries().map(|e| e.0).collect()
     }
 
     /// Parse from serde ID format ("spanish_mexican", "arabic_egyptian", etc.)
     /// This is the canonical string format for database storage and serialization
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "spanish_mexican" => Some(Self::SpanishMexican),
-            "spanish_castilian" => Some(Self::SpanishCastilian),
-            "spanish_argentinian" => Some(Self::SpanishArgentinian),
-            "spanish_cuban" => Some(Self::SpanishCuban),
-            "spanish_chilean" => Some(Self::SpanishChilean),
-            "spanish_colombian" => Some(Self::SpanishColombian),
-            "spanish_andalusian" => Some(Self::SpanishAndalusian),
-            "arabic_egyptian" => Some(Self::ArabicEgyptian),
-            "arabic_levantine" => Some(Self::ArabicLevantine),
-            "arabic_gulf" => Some(Self::ArabicGulf),
-            "arabic_maghrebi" => Some(Self::ArabicMaghrebi),
-            "arabic_iraqi" => Some(Self::ArabicIraqi),
-            "arabic_msa" => Some(Self::ArabicMSA),
-            "french_quebecois" => Some(Self::FrenchQuebecois),
-            "french_parisian" => Some(Self::FrenchParisian),
-            "french_swiss" => Some(Self::FrenchSwiss),
-            "french_belgian" => Some(Self::FrenchBelgian),
-            "french_african" => Some(Self::FrenchAfrican),
-            "french_chti" => Some(Self::FrenchChti),
-            "english_general_american" => Some(Self::EnglishGeneralAmerican),
-            "english_rp" => Some(Self::EnglishRP),
-            "english_australian" => Some(Self::EnglishAustralian),
-            "english_irish" => Some(Self::EnglishIrish),
-            "english_scottish" => Some(Self::EnglishScottish),
-            "english_south_african" => Some(Self::EnglishSouthAfrican),
-            "japanese_tokyo" => Some(Self::JapaneseTokyo),
-            "japanese_kansai" => Some(Self::JapaneseKansai),
-            "japanese_tohoku" => Some(Self::JapaneseTohoku),
-            "japanese_kyushu" => Some(Self::JapaneseKyushu),
-            "japanese_hokkaido" => Some(Self::JapaneseHokkaido),
-            "malay_jakarta" => Some(Self::MalayJakarta),
-            "malay_johor_riau" => Some(Self::MalayJohorRiau),
-            "turkish_istanbul" => Some(Self::TurkishIstanbul),
-            "turkish_cypriot" => Some(Self::TurkishCypriot),
-            "swahili_nairobi" => Some(Self::SwahiliNairobi),
-            "swahili_kiunguja" => Some(Self::SwahiliKiunguja),
-            _ => None,
-        }
+        all_dialect_entries().find(|e| e.1 == id).map(|e| e.0)
     }
 }
 
@@ -879,13 +810,16 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 6] = [
+    const NEW_DIALECTS: [Dialect; 9] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
         Dialect::TurkishCypriot,
         Dialect::SwahiliNairobi,
         Dialect::SwahiliKiunguja,
+        Dialect::PersianTehrani,
+        Dialect::PersianDari,
+        Dialect::PersianTajik,
     ];
 
     #[test]
@@ -917,24 +851,40 @@ mod tests {
         }
     }
 
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 9] = [
+        (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
+        (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
+        (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
+        (Language::Turkish, "turkish_cypriot", "Cypriot Turkish"),
+        (Language::Swahili, "swahili_nairobi", "Nairobi Kiswahili"),
+        (
+            Language::Swahili,
+            "swahili_kiunguja",
+            "Zanzibar Kiswahili (Kiunguja)",
+        ),
+        (Language::Persian, "persian_tehrani", "Tehrani Persian"),
+        (Language::Persian, "persian_dari", "Dari (Kabuli)"),
+        (Language::Persian, "persian_tajik", "Tajik"),
+    ];
+
     #[test]
     fn test_new_dialects_languages_ids_and_names() {
-        let expected = [
-            (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
-            (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
-            (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
-            (Language::Turkish, "turkish_cypriot", "Cypriot Turkish"),
-            (Language::Swahili, "swahili_nairobi", "Nairobi Kiswahili"),
-            (
-                Language::Swahili,
-                "swahili_kiunguja",
-                "Zanzibar Kiswahili (Kiunguja)",
-            ),
-        ];
-        for (dialect, (language, id, name)) in NEW_DIALECTS.into_iter().zip(expected) {
+        for (dialect, (language, id, name)) in NEW_DIALECTS.into_iter().zip(NEW_DIALECT_FACTS) {
             assert_eq!(dialect.language(), language);
             assert_eq!(dialect.id(), id);
             assert_eq!(dialect.name(), name);
+        }
+    }
+
+    #[test]
+    fn test_lang_code_is_tg_for_tajik_and_language_code_otherwise() {
+        for dialect in Dialect::all() {
+            let expected = if dialect == Dialect::PersianTajik {
+                "tg"
+            } else {
+                dialect.language().code()
+            };
+            assert_eq!(dialect.lang_code(), expected);
         }
     }
 

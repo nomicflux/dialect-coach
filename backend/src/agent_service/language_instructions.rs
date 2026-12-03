@@ -1,10 +1,12 @@
-use dialect_coach_shared::models::{ArabicScript, JapaneseScript, LanguageOption};
+use dialect_coach_shared::models::{ArabicScript, JapaneseScript, LanguageOption, PersianScript};
 
 pub fn build_language_instruction(language_option: &Option<LanguageOption>) -> String {
     match language_option {
         None => String::new(),
         Some(LanguageOption::Arabic(script)) => arabic_instruction(*script),
         Some(LanguageOption::Japanese(script)) => japanese_instruction(*script),
+        Some(LanguageOption::Persian(script)) => persian_instruction(*script),
+        Some(LanguageOption::TajikCyrillic) => TAJIK_INSTRUCTION.to_string(),
     }
 }
 
@@ -24,6 +26,18 @@ fn japanese_instruction(script: JapaneseScript) -> String {
         JapaneseScript::OnlyKana => "You must respond using only hiragana and katakana. Do not use kanji.",
         JapaneseScript::KanjiWithRuby => "You must respond using kanji with furigana. ONLY wrap specific Kanji characters in ruby tags. NEVER wrap Hiragana, Katakana, or Okurigana (trailing hiragana). Examples: \n- Good: <ruby>私<rt>わたし</rt></ruby>は<ruby>食<rt>た</rt></ruby>べます\n- Bad (Wrapping Hiragana): <ruby>さむい<rt>さむい</rt></ruby>\n- Bad (Wrapping Okurigana): <ruby>飲んでいる<rt>のんでいる</rt></ruby>\n- Correct Okurigana handling: <ruby>飲<rt>の</rt></ruby>んでいる (only wrap the Kanji '飲')",
         JapaneseScript::Kanji => "You must respond using standard kanji without annotations.",
+    }
+    .to_string()
+}
+
+const TAJIK_INSTRUCTION: &str = "You must respond in Tajik using the Tajik Cyrillic alphabet.";
+
+fn persian_instruction(script: PersianScript) -> String {
+    match script {
+        PersianScript::Naskh => "You must respond using Persian (Perso-Arabic) script in Naskh style.",
+        PersianScript::Nastaliq => "You must respond using Persian (Perso-Arabic) script in Nasta'liq style.",
+        PersianScript::Latin => "You must respond using romanized Persian. Use the appropriate romanization system for the user's dialect.",
+        PersianScript::FullyVoweled => "You must respond using fully-voweled Persian script with complete diacritics (zabar, zir, pish, jazm, tashdid) on all letters.",
     }
     .to_string()
 }
@@ -62,6 +76,49 @@ mod tests {
             );
         }
         assert!(japanese_instruction(JapaneseScript::Romaji).contains("romaji"));
+    }
+
+    #[test]
+    fn test_persian_instruction_matches_dispatcher() {
+        for script in [
+            PersianScript::Naskh,
+            PersianScript::Nastaliq,
+            PersianScript::Latin,
+            PersianScript::FullyVoweled,
+        ] {
+            assert_eq!(
+                persian_instruction(script),
+                build_language_instruction(&Some(LanguageOption::Persian(script)))
+            );
+        }
+    }
+
+    #[test]
+    fn test_persian_instruction_texts() {
+        assert_eq!(
+            persian_instruction(PersianScript::Naskh),
+            "You must respond using Persian (Perso-Arabic) script in Naskh style."
+        );
+        assert_eq!(
+            persian_instruction(PersianScript::Nastaliq),
+            "You must respond using Persian (Perso-Arabic) script in Nasta'liq style."
+        );
+        assert_eq!(
+            persian_instruction(PersianScript::Latin),
+            "You must respond using romanized Persian. Use the appropriate romanization system for the user's dialect."
+        );
+        assert_eq!(
+            persian_instruction(PersianScript::FullyVoweled),
+            "You must respond using fully-voweled Persian script with complete diacritics (zabar, zir, pish, jazm, tashdid) on all letters."
+        );
+    }
+
+    #[test]
+    fn test_tajik_cyrillic_instruction() {
+        assert_eq!(
+            build_language_instruction(&Some(LanguageOption::TajikCyrillic)),
+            "You must respond in Tajik using the Tajik Cyrillic alphabet."
+        );
     }
 
     #[test]

@@ -50,11 +50,36 @@ impl fmt::Display for JapaneseScript {
     }
 }
 
+/// Persian script options for learning
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersianScript {
+    #[default]
+    Naskh,
+    Nastaliq,
+    Latin,
+    FullyVoweled,
+}
+
+impl fmt::Display for PersianScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            PersianScript::Naskh => "Naskh",
+            PersianScript::Nastaliq => "Nasta'liq",
+            PersianScript::Latin => "Latin (Romanized)",
+            PersianScript::FullyVoweled => "Fully Voweled (with Diacritics)",
+        };
+        write!(f, "{}", label)
+    }
+}
+
 /// Language-specific options enum for type-safe handling
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LanguageOption {
     Arabic(ArabicScript),
     Japanese(JapaneseScript),
+    Persian(PersianScript),
+    TajikCyrillic,
 }
 
 /// Options container for all language-specific settings
@@ -62,14 +87,18 @@ pub enum LanguageOption {
 pub struct LanguageOptions {
     pub arabic_script: ArabicScript,
     pub japanese_script: JapaneseScript,
+    #[serde(default)]
+    pub persian_script: PersianScript,
 }
 
 impl LanguageOptions {
-    /// Get the language option for a specific language
-    pub fn for_language(&self, language: Language) -> Option<LanguageOption> {
-        match language {
-            Language::Arabic => Some(LanguageOption::Arabic(self.arabic_script)),
-            Language::Japanese => Some(LanguageOption::Japanese(self.japanese_script)),
+    /// Get the language option for a specific dialect
+    pub fn for_dialect(&self, dialect: Dialect) -> Option<LanguageOption> {
+        match (dialect, dialect.language()) {
+            (Dialect::PersianTajik, _) => Some(LanguageOption::TajikCyrillic),
+            (_, Language::Arabic) => Some(LanguageOption::Arabic(self.arabic_script)),
+            (_, Language::Japanese) => Some(LanguageOption::Japanese(self.japanese_script)),
+            (_, Language::Persian) => Some(LanguageOption::Persian(self.persian_script)),
             _ => None,
         }
     }
@@ -83,12 +112,18 @@ pub fn needs_pronunciation_text(
     match language_option {
         Some(LanguageOption::Arabic(script)) => arabic_needs_pronunciation(*script),
         Some(LanguageOption::Japanese(script)) => japanese_needs_pronunciation(*script),
+        Some(LanguageOption::Persian(script)) => persian_needs_pronunciation(*script),
+        Some(LanguageOption::TajikCyrillic) => true,
         None => has_dialect_pronunciation_guide(dialect),
     }
 }
 
 fn arabic_needs_pronunciation(script: ArabicScript) -> bool {
     !matches!(script, ArabicScript::Latin | ArabicScript::FullyVoweled)
+}
+
+fn persian_needs_pronunciation(script: PersianScript) -> bool {
+    matches!(script, PersianScript::Naskh | PersianScript::Nastaliq)
 }
 
 fn japanese_needs_pronunciation(script: JapaneseScript) -> bool {
@@ -150,61 +185,125 @@ mod tests {
     }
 
     #[test]
+    fn test_persian_script_default_and_display() {
+        assert_eq!(PersianScript::default(), PersianScript::Naskh);
+        assert_eq!(PersianScript::Naskh.to_string(), "Naskh");
+        assert_eq!(PersianScript::Nastaliq.to_string(), "Nasta'liq");
+        assert_eq!(PersianScript::Latin.to_string(), "Latin (Romanized)");
+        assert_eq!(
+            PersianScript::FullyVoweled.to_string(),
+            "Fully Voweled (with Diacritics)"
+        );
+    }
+
+    #[test]
     fn test_language_options_default() {
         let opts = LanguageOptions::default();
         assert_eq!(opts.arabic_script, ArabicScript::default());
         assert_eq!(opts.japanese_script, JapaneseScript::default());
+        assert_eq!(opts.persian_script, PersianScript::default());
     }
 
     #[test]
-    fn test_for_language_arabic() {
+    fn test_language_options_deserialize_without_persian_script() {
+        let opts: LanguageOptions =
+            serde_json::from_str(r#"{"arabic_script":"ruqa","japanese_script":"romaji"}"#).unwrap();
+        assert_eq!(opts.arabic_script, ArabicScript::Ruqa);
+        assert_eq!(opts.japanese_script, JapaneseScript::Romaji);
+        assert_eq!(opts.persian_script, PersianScript::Naskh);
+    }
+
+    #[test]
+    fn test_persian_script_saved_names() {
+        for (script, name) in [
+            (PersianScript::Naskh, "naskh"),
+            (PersianScript::Nastaliq, "nastaliq"),
+            (PersianScript::Latin, "latin"),
+            (PersianScript::FullyVoweled, "fullyvoweled"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(script).unwrap(),
+                serde_json::Value::String(name.into())
+            );
+        }
+    }
+
+    #[test]
+    fn test_for_dialect_arabic() {
         let opts = LanguageOptions {
             arabic_script: ArabicScript::Latin,
-            japanese_script: JapaneseScript::default(),
+            ..LanguageOptions::default()
         };
         assert_eq!(
-            opts.for_language(Language::Arabic),
+            opts.for_dialect(Dialect::ArabicEgyptian),
             Some(LanguageOption::Arabic(ArabicScript::Latin))
         );
     }
 
     #[test]
-    fn test_for_language_japanese() {
+    fn test_for_dialect_japanese() {
         let opts = LanguageOptions {
-            arabic_script: ArabicScript::default(),
             japanese_script: JapaneseScript::Romaji,
+            ..LanguageOptions::default()
         };
         assert_eq!(
-            opts.for_language(Language::Japanese),
+            opts.for_dialect(Dialect::JapaneseTokyo),
             Some(LanguageOption::Japanese(JapaneseScript::Romaji))
         );
     }
 
     #[test]
-    fn test_for_language_defaults() {
-        let opts = LanguageOptions::default();
-        assert_eq!(
-            opts.for_language(Language::Arabic),
-            Some(LanguageOption::Arabic(ArabicScript::default()))
-        );
-        assert_eq!(
-            opts.for_language(Language::Japanese),
-            Some(LanguageOption::Japanese(JapaneseScript::default()))
-        );
-        assert_eq!(opts.for_language(Language::Spanish), None);
-        assert_eq!(opts.for_language(Language::French), None);
-        assert_eq!(opts.for_language(Language::English), None);
+    fn test_for_dialect_persian_uses_persian_script() {
+        let opts = LanguageOptions {
+            persian_script: PersianScript::Nastaliq,
+            ..LanguageOptions::default()
+        };
+        for dialect in [Dialect::PersianTehrani, Dialect::PersianDari] {
+            assert_eq!(
+                opts.for_dialect(dialect),
+                Some(LanguageOption::Persian(PersianScript::Nastaliq))
+            );
+        }
     }
 
     #[test]
-    fn test_for_language_unsupported_languages() {
+    fn test_for_dialect_tajik_ignores_persian_script() {
+        let opts = LanguageOptions {
+            persian_script: PersianScript::Latin,
+            ..LanguageOptions::default()
+        };
+        assert_eq!(
+            opts.for_dialect(Dialect::PersianTajik),
+            Some(LanguageOption::TajikCyrillic)
+        );
+    }
+
+    #[test]
+    fn test_for_dialect_defaults() {
+        let opts = LanguageOptions::default();
+        assert_eq!(
+            opts.for_dialect(Dialect::ArabicEgyptian),
+            Some(LanguageOption::Arabic(ArabicScript::default()))
+        );
+        assert_eq!(
+            opts.for_dialect(Dialect::JapaneseTokyo),
+            Some(LanguageOption::Japanese(JapaneseScript::default()))
+        );
+        assert_eq!(opts.for_dialect(Dialect::SpanishMexican), None);
+        assert_eq!(opts.for_dialect(Dialect::FrenchParisian), None);
+        assert_eq!(opts.for_dialect(Dialect::EnglishRP), None);
+    }
+
+    #[test]
+    fn test_for_dialect_unsupported_languages() {
         let opts = LanguageOptions {
             arabic_script: ArabicScript::Naskh,
             japanese_script: JapaneseScript::Kanji,
+            persian_script: PersianScript::Nastaliq,
         };
-        assert_eq!(opts.for_language(Language::Spanish), None);
-        assert_eq!(opts.for_language(Language::French), None);
-        assert_eq!(opts.for_language(Language::English), None);
+        assert_eq!(opts.for_dialect(Dialect::SpanishMexican), None);
+        assert_eq!(opts.for_dialect(Dialect::TurkishIstanbul), None);
+        assert_eq!(opts.for_dialect(Dialect::SwahiliNairobi), None);
     }
 
     #[test]
@@ -299,6 +398,29 @@ mod tests {
         ] {
             assert!(needs_pronunciation_text(dialect, &None));
         }
+    }
+
+    #[test]
+    fn test_needs_pronunciation_persian_per_script() {
+        for (script, expected) in [
+            (PersianScript::Naskh, true),
+            (PersianScript::Nastaliq, true),
+            (PersianScript::Latin, false),
+            (PersianScript::FullyVoweled, false),
+        ] {
+            let opt = Some(LanguageOption::Persian(script));
+            assert_eq!(
+                needs_pronunciation_text(Dialect::PersianTehrani, &opt),
+                expected
+            );
+            assert_eq!(persian_needs_pronunciation(script), expected);
+        }
+    }
+
+    #[test]
+    fn test_needs_pronunciation_tajik_cyrillic() {
+        let opt = Some(LanguageOption::TajikCyrillic);
+        assert!(needs_pronunciation_text(Dialect::PersianTajik, &opt));
     }
 
     #[test]

@@ -17,8 +17,8 @@ use axum::{
 };
 use dialect_coach_shared::tts::TtsRequest;
 use dialect_coach_shared::{
-    AccountRequest, ClientEnvelope, ClientMessage, Reply, ServerMessage, SignInResult, SpeechAudio,
-    StudyRequest, UsageStats,
+    AccountRequest, ClientEnvelope, ClientMessage, Reply, SaveGuard, SaveOutcome, ServerMessage,
+    SignInResult, SpeechAudio, StudyRequest, UsageStats, UserState,
 };
 use futures_util::{Sink, SinkExt, StreamExt, stream::SplitStream};
 use std::time::Duration;
@@ -139,12 +139,33 @@ async fn run_supervised(request: impl Future<Output = Reply> + Send + 'static) -
     })
 }
 
+const NOT_SIGNED_IN: &str = "not signed in as this user";
+
+/// Run `save` only when the connection is signed in as the account it saves;
+/// otherwise nothing is read or written.
+async fn save_if_bound(
+    bound: bool,
+    save: impl Future<Output = Result<SaveOutcome, String>>,
+) -> Result<SaveOutcome, String> {
+    if !bound {
+        return Err(NOT_SIGNED_IN.to_string());
+    }
+    save.await
+}
+
+async fn save_state(state: &AppState, tx: &Tx, saved: UserState, guard: &SaveGuard) -> Reply {
+    let bound = registry::is_bound(&*state.connections.lock().await, tx, saved.user_id);
+    let saving = user_state::save(state, saved, guard);
+    Reply::UserStateSaved(save_if_bound(bound, saving).await)
+}
+
 async fn answer(body: ClientMessage, state: AppState, tx: Tx) -> Reply {
     match body {
         ClientMessage::Account(request) => account(request, &state, &tx).await,
-        ClientMessage::SaveUserState(user_state) => {
-            Reply::UserStateSaved(user_state::save(&state, *user_state).await)
-        }
+        ClientMessage::SaveUserState {
+            state: saved,
+            guard,
+        } => save_state(&state, &tx, *saved, &guard).await,
         ClientMessage::Chat(request) => match agents::answer(&state, request).await {
             Ok(message) => Reply::Chat(Box::new(message)),
             Err(error) => Reply::Failed(error),
@@ -321,13 +342,36 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_supervised_returns_the_reply() {
-        let reply = run_supervised(async { Reply::UserStateSaved(Ok(())) }).await;
-        assert!(matches!(reply, Reply::UserStateSaved(Ok(()))));
+        let saved = SaveOutcome::Saved { revision: 1 };
+        let reply = run_supervised(async { Reply::UserStateSaved(Ok(saved)) }).await;
+        assert!(matches!(
+            reply,
+            Reply::UserStateSaved(Ok(SaveOutcome::Saved { revision: 1 }))
+        ));
     }
 
     #[tokio::test]
     async fn test_run_supervised_turns_panic_into_failed_reply() {
         let reply = run_supervised(async { panic!("request blew up") }).await;
         assert!(matches!(reply, Reply::Failed(e) if e == "internal error"));
+    }
+
+    #[tokio::test]
+    async fn test_save_for_an_account_the_connection_is_not_signed_in_as_is_refused_untouched() {
+        let touched = std::sync::atomic::AtomicBool::new(false);
+        let saving = async {
+            touched.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(SaveOutcome::Saved { revision: 1 })
+        };
+        let outcome = save_if_bound(false, saving).await;
+        assert_eq!(outcome, Err(NOT_SIGNED_IN.to_string()));
+        assert!(!touched.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn test_save_for_the_signed_in_account_runs() {
+        let saving = async { Ok(SaveOutcome::Saved { revision: 2 }) };
+        let outcome = save_if_bound(true, saving).await;
+        assert_eq!(outcome, Ok(SaveOutcome::Saved { revision: 2 }));
     }
 }

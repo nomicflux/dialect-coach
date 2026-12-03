@@ -1,4 +1,4 @@
-use dialect_coach_shared::Dialect;
+use dialect_coach_shared::{Dialect, Language};
 
 const MEXICAN_SPANISH_GUIDE: &str = r#"
 - /s/ fully retained in all positions (key distinguishing feature)
@@ -139,25 +139,88 @@ const ZANZIBAR_KISWAHILI_GUIDE: &str = r#"
 - ng' = [ŋ]
 "#;
 
+const TAJIK_GUIDE: &str = r#"
+- Keep қ /q/, ғ /ʁ/ and ӯ /ɵ̞/ distinct
+- Colloquial speech contracts the written forms
+- Object marker -ро → -(р)а: "tu-ra didam"
+"#;
+
 pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
+    match dialect.language() {
+        Language::Spanish => spanish_guide(dialect),
+        Language::Arabic => arabic_guide(dialect),
+        Language::French => french_guide(dialect),
+        Language::English => "",
+        Language::Japanese => japanese_guide(dialect),
+        Language::Malay => malay_guide(dialect),
+        Language::Turkish => turkish_guide(dialect),
+        Language::Swahili => swahili_guide(dialect),
+        Language::Persian => persian_guide(dialect),
+    }
+}
+
+fn spanish_guide(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::SpanishMexican => MEXICAN_SPANISH_GUIDE,
         Dialect::SpanishArgentinian => ARGENTINIAN_SPANISH_GUIDE,
         Dialect::SpanishCuban => CUBAN_SPANISH_GUIDE,
         Dialect::SpanishColombian => COLOMBIAN_SPANISH_GUIDE,
-        Dialect::FrenchQuebecois => QUEBEC_FRENCH_GUIDE,
-        Dialect::FrenchAfrican => AFRICAN_FRENCH_GUIDE,
+        _ => "",
+    }
+}
+
+fn arabic_guide(dialect: Dialect) -> &'static str {
+    match dialect {
         Dialect::ArabicEgyptian => EGYPTIAN_ARABIC_GUIDE,
         Dialect::ArabicLevantine => LEVANTINE_ARABIC_GUIDE,
         Dialect::ArabicGulf => GULF_ARABIC_GUIDE,
+        _ => "",
+    }
+}
+
+fn french_guide(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::FrenchQuebecois => QUEBEC_FRENCH_GUIDE,
+        Dialect::FrenchAfrican => AFRICAN_FRENCH_GUIDE,
+        _ => "",
+    }
+}
+
+fn japanese_guide(dialect: Dialect) -> &'static str {
+    match dialect {
         Dialect::JapaneseTokyo => TOKYO_JAPANESE_GUIDE,
         Dialect::JapaneseKansai => KANSAI_JAPANESE_GUIDE,
-        Dialect::TurkishIstanbul => ISTANBUL_TURKISH_GUIDE,
-        Dialect::TurkishCypriot => CYPRIOT_TURKISH_GUIDE,
+        _ => "",
+    }
+}
+
+fn malay_guide(dialect: Dialect) -> &'static str {
+    match dialect {
         Dialect::MalayJakarta => JAKARTA_INDONESIAN_GUIDE,
         Dialect::MalayJohorRiau => JOHOR_RIAU_MALAY_GUIDE,
+        _ => "",
+    }
+}
+
+fn turkish_guide(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::TurkishIstanbul => ISTANBUL_TURKISH_GUIDE,
+        Dialect::TurkishCypriot => CYPRIOT_TURKISH_GUIDE,
+        _ => "",
+    }
+}
+
+fn swahili_guide(dialect: Dialect) -> &'static str {
+    match dialect {
         Dialect::SwahiliNairobi => NAIROBI_KISWAHILI_GUIDE,
         Dialect::SwahiliKiunguja => ZANZIBAR_KISWAHILI_GUIDE,
+        _ => "",
+    }
+}
+
+fn persian_guide(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::PersianTajik => TAJIK_GUIDE,
         _ => "",
     }
 }
@@ -289,5 +352,12 @@ mod tests {
         let guide = build_dialect_pronunciation_guide(Dialect::SwahiliKiunguja);
         assert!(!guide.is_empty());
         assert!(guide.contains("penultimate"));
+    }
+
+    #[test]
+    fn test_guide_tajik() {
+        let guide = build_dialect_pronunciation_guide(Dialect::PersianTajik);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("tu-ra didam"));
     }
 }

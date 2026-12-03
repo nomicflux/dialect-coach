@@ -95,7 +95,7 @@ pub fn lost_notice(bodies: &[ClientMessage]) -> Option<&'static str> {
 fn is_background(body: &ClientMessage) -> bool {
     matches!(
         body,
-        ClientMessage::SaveUserState(_)
+        ClientMessage::SaveUserState { .. }
             | ClientMessage::Account(
                 AccountRequest::ValidateSession { .. } | AccountRequest::Reattach { .. }
             )
@@ -306,7 +306,14 @@ mod tests {
 
     fn background() -> Vec<ClientMessage> {
         vec![
-            ClientMessage::SaveUserState(Box::new(UserState::new(Uuid::new_v4()))),
+            ClientMessage::SaveUserState {
+                state: Box::new(UserState::new(Uuid::new_v4())),
+                guard: dialect_coach_shared::SaveGuard {
+                    tab: Uuid::new_v4(),
+                    restores: Vec::new(),
+                    seq: 1,
+                },
+            },
             ClientMessage::Account(AccountRequest::Reattach {
                 token: "t".to_string(),
             }),

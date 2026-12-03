@@ -1,4 +1,4 @@
-use dialect_coach_shared::{NewUser, SignInResult, UsageStats, User, UserState};
+use dialect_coach_shared::{NewUser, SaveGuard, SignInResult, UsageStats, User, UserState};
 use uuid::Uuid;
 
 use super::errors;
@@ -63,15 +63,14 @@ fn format_create_user_error(e: anyhow::Error) -> String {
     }
 }
 
-async fn create_and_save_user(
+async fn register_user(
     state: &AppState,
     auth_creds: crate::auth_service::AuthCredentials,
     username: String,
     email: String,
     password: String,
-    initial_settings: Option<dialect_coach_shared::InitialUserSettings>,
-) -> Result<(User, UserState), String> {
-    let user = state
+) -> Result<User, String> {
+    state
         .auth_service
         .create_user(username, email, auth_creds, password)
         .await
@@ -79,19 +78,40 @@ async fn create_and_save_user(
             let msg = format_create_user_error(e);
             tracing::error!("{}", msg);
             msg
-        })?;
+        })
+}
 
-    let user_state = UserState::with_initial_settings(user.id, initial_settings);
-    state
+fn new_account_guard() -> SaveGuard {
+    SaveGuard {
+        tab: Uuid::new_v4(),
+        restores: Vec::new(),
+        seq: 1,
+    }
+}
+
+async fn save_new_user_state(state: &AppState, user_state: &UserState) -> Result<(), String> {
+    let saved = state
         .user_persistence
-        .save(&user_state)
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to save user state: {}", e);
-            "Failed to save user state".to_string()
-        })?;
+        .save(user_state, &new_account_guard())
+        .await;
+    saved.map(drop).map_err(|e| {
+        tracing::error!("Failed to save user state: {}", e);
+        "Failed to save user state".to_string()
+    })
+}
 
-    Ok((user, user_state))
+async fn create_and_save_user(
+    state: &AppState,
+    auth_creds: crate::auth_service::AuthCredentials,
+    username: String,
+    email: String,
+    password: String,
+    initial_settings: Option<dialect_coach_shared::InitialUserSettings>,
+) -> Result<User, String> {
+    let user = register_user(state, auth_creds, username, email, password).await?;
+    let user_state = UserState::with_initial_settings(user.id, initial_settings);
+    save_new_user_state(state, &user_state).await?;
+    Ok(user)
 }
 
 pub async fn create_user(state: &AppState, new_user: NewUser) -> SignInResult {
@@ -101,7 +121,7 @@ pub async fn create_user(state: &AppState, new_user: NewUser) -> SignInResult {
         new_user.email
     );
     let auth_creds = convert_auth_credentials(new_user.credentials);
-    let (user, _) = create_and_save_user(
+    let user = create_and_save_user(
         state,
         auth_creds,
         new_user.username,
@@ -212,5 +232,12 @@ mod test {
     #[test]
     fn test_renew_rejects_unsigned_token() {
         assert!(renew("invalid.token.here").is_err());
+    }
+
+    #[test]
+    fn test_new_account_guard_is_a_first_save_from_a_fresh_tab() {
+        let (first, second) = (new_account_guard(), new_account_guard());
+        assert_eq!((first.seq, first.restores.is_empty()), (1, true));
+        assert_ne!(first.tab, second.tab);
     }
 }

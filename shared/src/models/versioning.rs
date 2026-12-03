@@ -19,8 +19,10 @@ pub enum UserStateVersion {
     V4BranchSettings,
     V5PronunciationText,
     V6BranchActivities,
-    #[default]
     V7TurkishMalaySwahili,
+    V8Persian,
+    #[default]
+    V9SaveRevision,
 }
 
 pub type UserStateV1 = UserState;
@@ -33,7 +35,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V7TurkishMalaySwahili;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V9SaveRevision;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -107,6 +109,18 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         to: UserStateVersion::V7TurkishMalaySwahili,
         forward: v6_to_v7_forward,
         backward: v6_to_v7_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V7TurkishMalaySwahili,
+        to: UserStateVersion::V8Persian,
+        forward: v7_to_v8_forward,
+        backward: v7_to_v8_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V8Persian,
+        to: UserStateVersion::V9SaveRevision,
+        forward: v8_to_v9_forward,
+        backward: v8_to_v9_backward,
     },
 ];
 
@@ -585,6 +599,44 @@ fn v6_to_v7_backward(data: serde_json::Value) -> serde_json::Value {
     delete_language_data(data, &V7_LANGUAGES)
 }
 
+const V8_LANGUAGES: [Language; 1] = [Language::Persian];
+
+fn v7_to_v8_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v7_to_v8_backward(data: serde_json::Value) -> serde_json::Value {
+    let mut data = delete_language_data(data, &V8_LANGUAGES);
+    strip_language_option_field(&mut data, "persian_script");
+    data
+}
+
+fn v8_to_v9_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v8_to_v9_backward(mut data: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = data.as_object_mut() {
+        object.remove("revision");
+        object.remove("revised_by");
+        object.remove("revised_seq");
+        object.remove("save_sequences");
+    }
+    data
+}
+
+fn strip_language_option_field(data: &mut serde_json::Value, field: &str) {
+    let branches = data.get_mut("branches").and_then(|v| v.as_array_mut());
+    for branch in branches.into_iter().flatten() {
+        let options = branch
+            .pointer_mut("/settings/language_options")
+            .and_then(|v| v.as_object_mut());
+        if let Some(options) = options {
+            options.remove(field);
+        }
+    }
+}
+
 fn delete_language_data(mut data: serde_json::Value, languages: &[Language]) -> serde_json::Value {
     let ids: Vec<&str> = languages
         .iter()
@@ -733,7 +785,7 @@ mod tests {
     fn test_user_state_version_default() {
         assert_eq!(
             UserStateVersion::default(),
-            UserStateVersion::V7TurkishMalaySwahili
+            UserStateVersion::V9SaveRevision
         );
     }
 
@@ -767,7 +819,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V7TurkishMalaySwahili);
+        assert_eq!(versioned.version, UserStateVersion::V9SaveRevision);
         assert_eq!(versioned.data, data);
     }
 
@@ -1026,30 +1078,36 @@ mod tests {
         );
     }
 
+    // Note: formality, teaching_mode, language_options, dialect_levels
+    // have been moved to BranchSettings (stored in branches[].settings)
+    const USER_STATE_FIELDS: [&str; 17] = [
+        "active_branch_id",
+        "branches",
+        "conversation_history",
+        "is_admin",
+        "language_plans",
+        "learning_goals",
+        "learning_items",
+        "revised_by",
+        "revised_seq",
+        "revision",
+        "save_sequences",
+        "selected_language",
+        "show_experimental_dialects",
+        "tts_enabled",
+        "usage_stats",
+        "user_gender",
+        "user_id",
+    ];
+
     #[test]
     fn test_user_state_structure_snapshot() {
         let state = UserState::new(uuid::Uuid::new_v4());
 
         let json = serde_json::to_value(&state).unwrap();
         let actual_fields = extract_field_names(&json);
-        // Note: formality, teaching_mode, language_options, dialect_levels
-        // have been moved to BranchSettings (stored in branches[].settings)
-        let expected_fields = vec![
-            "active_branch_id",
-            "branches",
-            "conversation_history",
-            "is_admin",
-            "language_plans",
-            "learning_goals",
-            "learning_items",
-            "selected_language",
-            "show_experimental_dialects",
-            "tts_enabled",
-            "usage_stats",
-            "user_gender",
-            "user_id",
-        ];
 
+        let expected_fields = USER_STATE_FIELDS;
         assert!(
             actual_fields == expected_fields,
             "STRUCTURE CHANGE DETECTED in UserState!\n\nExpected fields: {:?}\nActual fields:   {:?}\n\nTO FIX THIS TEST:\n1. Add new version variant to UserStateVersion enum (e.g., V2)\n2. Create UserStateV2 type alias in shared/src/models/versioning.rs\n3. Create migration struct and implement Migration<UserStateV1, UserStateV2>:\n   impl Migration<UserStateV1, UserStateV2> for UserStateV1ToV2 {{\n       fn migrate_forward(from: UserStateV1) -> UserStateV2 {{ ... }}\n       fn migrate_backward(to: UserStateV2) -> UserStateV1 {{ ... }}\n   }}\n4. Update CURRENT_USER_STATE_VERSION constant to V2\n5. Update this test's expected fields to match new structure\n\nSee shared/src/models/versioning.rs for migration examples.",
@@ -1721,6 +1779,7 @@ mod language_deletion_tests {
 
     const SPANISH: Dialect = Dialect::SpanishArgentinian;
     const TURKISH: Dialect = Dialect::TurkishIstanbul;
+    const PERSIAN: Dialect = Dialect::PersianTehrani;
 
     fn branch(dialect: Dialect) -> ConversationBranch {
         let settings = BranchSettings::for_dialect(dialect);
@@ -1783,14 +1842,14 @@ mod language_deletion_tests {
         state
     }
 
-    fn fill_both_languages(state: &mut UserState) {
+    fn fill_both_languages(state: &mut UserState, language: Language, dialect: Dialect) {
         state.conversation_history = Arc::new(vec![
             message(Language::Spanish, SPANISH),
-            message(Language::Turkish, TURKISH),
+            message(language, dialect),
         ]);
-        state.learning_items = Arc::new(vec![item(SPANISH), item(TURKISH)]);
-        state.learning_goals = Arc::new(vec![goal(SPANISH), goal(TURKISH)]);
-        state.language_plans = Arc::new(vec![plan(SPANISH, &[]), plan(TURKISH, &[])]);
+        state.learning_items = Arc::new(vec![item(SPANISH), item(dialect)]);
+        state.learning_goals = Arc::new(vec![goal(SPANISH), goal(dialect)]);
+        state.language_plans = Arc::new(vec![plan(SPANISH, &[]), plan(dialect, &[])]);
     }
 
     fn backward(state: &UserState) -> serde_json::Value {
@@ -1801,15 +1860,15 @@ mod language_deletion_tests {
         migrate_user_state_to_current(UserStateVersion::V6BranchActivities, data).unwrap()
     }
 
-    fn assert_pre_v7(state: &UserState) {
-        let removed = |d: &Dialect| V7_LANGUAGES.contains(&d.language());
-        assert!(!V7_LANGUAGES.contains(&state.selected_language));
+    fn assert_without(state: &UserState, languages: &[Language]) {
+        let removed = |d: &Dialect| languages.contains(&d.language());
+        assert!(!languages.contains(&state.selected_language));
         assert!(!state.branches.iter().any(|b| removed(&b.dialect)));
         assert!(!state.learning_items.iter().any(|i| removed(&i.dialect)));
         assert!(!state.learning_goals.iter().any(|g| removed(&g.dialect)));
         assert!(!state.language_plans.iter().any(|p| removed(&p.dialect)));
         for m in state.conversation_history.iter() {
-            assert!(!V7_LANGUAGES.contains(&m.metadata.language));
+            assert!(!languages.contains(&m.metadata.language));
             assert!(!removed(&m.metadata.dialect));
         }
         for plan in state.language_plans.iter() {
@@ -1832,14 +1891,16 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn test_v7_is_registered_last_with_backward_step() {
-        let last = USER_STATE_MIGRATIONS.last().unwrap();
-        assert_eq!(last.from, UserStateVersion::V6BranchActivities);
-        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
+    fn test_v7_is_registered_with_backward_step() {
+        let step = USER_STATE_MIGRATIONS
+            .iter()
+            .find(|m| m.from == UserStateVersion::V6BranchActivities)
+            .unwrap();
+        assert_eq!(step.to, UserStateVersion::V7TurkishMalaySwahili);
         let data = json!({"x": 1});
-        assert_eq!((last.forward)(data.clone()), data);
+        assert_eq!((step.forward)(data.clone()), data);
         let state = state_with(vec![branch(SPANISH), branch(TURKISH)], 0, Language::Spanish);
-        let stripped = (last.backward)(serde_json::to_value(&state).unwrap());
+        let stripped = (step.backward)(serde_json::to_value(&state).unwrap());
         assert_eq!(stripped["branches"].as_array().unwrap().len(), 1);
     }
 
@@ -1856,9 +1917,9 @@ mod language_deletion_tests {
         let spanish = branch(SPANISH);
         let spanish_id = spanish.id;
         let mut state = state_with(vec![spanish, branch(TURKISH)], 1, Language::Turkish);
-        fill_both_languages(&mut state);
+        fill_both_languages(&mut state, Language::Turkish, TURKISH);
         let loaded = load_v6(backward(&state));
-        assert_pre_v7(&loaded);
+        assert_without(&loaded, &V7_LANGUAGES);
         assert_eq!(loaded.active_branch_id, spanish_id);
         assert_eq!(loaded.selected_language, Language::Spanish);
         assert_eq!(loaded.branches.len(), 1);
@@ -1873,7 +1934,7 @@ mod language_deletion_tests {
         let mut state = state_with(vec![branch(TURKISH)], 0, Language::Turkish);
         state.conversation_history = Arc::new(vec![message(Language::Turkish, TURKISH)]);
         let loaded = load_v6(backward(&state));
-        assert_pre_v7(&loaded);
+        assert_without(&loaded, &V7_LANGUAGES);
         assert_eq!(loaded.branches.len(), 1);
         assert_eq!(loaded.branches[0].dialect, SPANISH);
         assert_eq!(loaded.active_branch_id, loaded.branches[0].id);
@@ -1886,7 +1947,7 @@ mod language_deletion_tests {
         let mut state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
         state.language_plans = Arc::new(vec![plan(SPANISH, &[SPANISH, TURKISH])]);
         let loaded = load_v6(backward(&state));
-        assert_pre_v7(&loaded);
+        assert_without(&loaded, &V7_LANGUAGES);
         assert_eq!(loaded.language_plans.len(), 1);
         let StepType::Learning { content } = &loaded.language_plans[0].steps[0].step_type else {
             panic!("step must stay a learning step");
@@ -1900,7 +1961,7 @@ mod language_deletion_tests {
         let mut state = state_with(vec![branch(SPANISH)], 0, Language::Turkish);
         state.conversation_history = Arc::new(vec![message(Language::Turkish, SPANISH)]);
         let loaded = load_v6(backward(&state));
-        assert_pre_v7(&loaded);
+        assert_without(&loaded, &V7_LANGUAGES);
         assert_eq!(loaded.conversation_history.len(), 1);
         assert_eq!(
             loaded.conversation_history[0].metadata.language,
@@ -2002,6 +2063,110 @@ mod language_deletion_tests {
         assert_eq!(data["active_branch_id"], branches[0]["id"]);
     }
 
+    fn backward_v8(state: &UserState) -> serde_json::Value {
+        v7_to_v8_backward(serde_json::to_value(state).unwrap())
+    }
+
+    fn load_v7(data: serde_json::Value) -> UserState {
+        migrate_user_state_to_current(UserStateVersion::V7TurkishMalaySwahili, data).unwrap()
+    }
+
+    fn branches_with_persian_script(data: &serde_json::Value) -> usize {
+        data["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| {
+                b.pointer("/settings/language_options/persian_script")
+                    .is_some()
+            })
+            .count()
+    }
+
+    #[test]
+    fn test_v7_data_loads_at_v8_with_default_persian_script() {
+        let state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        let mut data = serde_json::to_value(&state).unwrap();
+        strip_language_option_field(&mut data, "persian_script");
+        assert_eq!(branches_with_persian_script(&data), 0);
+        assert_eq!(load_v7(data), state);
+    }
+
+    #[test]
+    fn test_v8_is_registered_last_with_backward_step() {
+        let step = USER_STATE_MIGRATIONS
+            .iter()
+            .find(|m| m.to == UserStateVersion::V8Persian)
+            .unwrap();
+        assert_eq!(step.from, UserStateVersion::V7TurkishMalaySwahili);
+        let data = json!({"x": 1});
+        assert_eq!((step.forward)(data.clone()), data);
+        let state = state_with(vec![branch(SPANISH), branch(PERSIAN)], 0, Language::Spanish);
+        let stripped = (step.backward)(serde_json::to_value(&state).unwrap());
+        assert_eq!(stripped["branches"].as_array().unwrap().len(), 1);
+        assert_eq!(branches_with_persian_script(&stripped), 0);
+    }
+
+    #[test]
+    fn test_case_17_backward_removes_persian_and_strips_script() {
+        let spanish = branch(SPANISH);
+        let spanish_id = spanish.id;
+        let mut state = state_with(vec![spanish, branch(PERSIAN)], 1, Language::Persian);
+        fill_both_languages(&mut state, Language::Persian, PERSIAN);
+        let data = backward_v8(&state);
+        assert_eq!(branches_with_persian_script(&data), 0);
+        let loaded = load_v7(data);
+        assert_without(&loaded, &V8_LANGUAGES);
+        assert_eq!(loaded.active_branch_id, spanish_id);
+        assert_eq!(loaded.selected_language, Language::Spanish);
+        assert_eq!(loaded.branches.len(), 1);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
+    }
+
+    #[test]
+    fn test_v8_backward_only_persian_data_becomes_fresh_account_without_script() {
+        let mut state = state_with(vec![branch(Dialect::PersianTajik)], 0, Language::Persian);
+        state.conversation_history =
+            Arc::new(vec![message(Language::Persian, Dialect::PersianTajik)]);
+        let data = backward_v8(&state);
+        assert_eq!(branches_with_persian_script(&data), 0);
+        let loaded = load_v7(data);
+        assert_without(&loaded, &V8_LANGUAGES);
+        assert_eq!(loaded.branches.len(), 1);
+        assert_eq!(loaded.branches[0].dialect, SPANISH);
+        assert_eq!(loaded.selected_language, Language::Spanish);
+    }
+
+    #[test]
+    fn test_v8_backward_removes_persian_step_items_from_kept_plans() {
+        let mut state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        state.language_plans = Arc::new(vec![plan(SPANISH, &[SPANISH, PERSIAN])]);
+        let loaded = load_v7(backward_v8(&state));
+        assert_without(&loaded, &V8_LANGUAGES);
+        let StepType::Learning { content } = &loaded.language_plans[0].steps[0].step_type else {
+            panic!("step must stay a learning step");
+        };
+        assert_eq!(content.items.len(), 1);
+    }
+
+    #[test]
+    fn test_strip_language_option_field_removes_only_the_named_field() {
+        let mut data = json!({"branches": [
+            {"settings": {"language_options": {"arabic_script": "naskh", "persian_script": "naskh"}}},
+            {"settings": {}},
+            {}
+        ]});
+        strip_language_option_field(&mut data, "persian_script");
+        assert_eq!(
+            data["branches"][0]["settings"]["language_options"],
+            json!({"arabic_script": "naskh"})
+        );
+        assert_eq!(data["branches"][1], json!({"settings": {}}));
+    }
+
     #[test]
     fn test_repair_selected_language_leaves_kept_language() {
         let mut data = json!({"selected_language": "french", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "spanish_mexican"}]});
@@ -2014,5 +2179,55 @@ mod language_deletion_tests {
         let mut data = json!({"selected_language": "swahili", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "french_swiss"}]});
         repair_selected_language(&mut data, &V7_LANGUAGES);
         assert_eq!(data["selected_language"], "french");
+    }
+
+    fn revised_state() -> UserState {
+        let mut state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        state.revision = 4;
+        state.revised_by = Some(uuid::Uuid::new_v4());
+        state.revised_seq = 7;
+        state.save_sequences.insert(state.revised_by.unwrap(), 7);
+        state
+    }
+
+    #[test]
+    fn test_v8_data_loads_at_v9_unrevised() {
+        let state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        let mut data = serde_json::to_value(&state).unwrap();
+        let object = data.as_object_mut().unwrap();
+        object.remove("revision");
+        object.remove("revised_by");
+        object.remove("revised_seq");
+        object.remove("save_sequences");
+        let loaded = migrate_user_state_to_current(UserStateVersion::V8Persian, data).unwrap();
+        assert_eq!(loaded, state);
+        assert_eq!((loaded.revision, loaded.revised_by), (0, None));
+        assert!(loaded.save_sequences.is_empty());
+    }
+
+    #[test]
+    fn test_v9_is_registered_last_and_current() {
+        let last = USER_STATE_MIGRATIONS.last().unwrap();
+        assert_eq!(last.from, UserStateVersion::V8Persian);
+        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
+        assert_eq!(last.to, UserStateVersion::V9SaveRevision);
+        let data = json!({"x": 1});
+        assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn test_v9_backward_strips_revision_and_ordering_fields() {
+        let state = revised_state();
+        let stripped = v8_to_v9_backward(serde_json::to_value(&state).unwrap());
+        let fields = stripped.as_object().unwrap();
+        assert!(
+            !["revision", "revised_by", "revised_seq", "save_sequences"]
+                .iter()
+                .any(|f| fields.contains_key(*f))
+        );
+        let loaded = migrate_user_state_to_current(UserStateVersion::V8Persian, stripped).unwrap();
+        assert_eq!(loaded.branches, state.branches);
+        assert_eq!((loaded.revision, loaded.revised_seq), (0, 0));
+        assert!(loaded.save_sequences.is_empty());
     }
 }

@@ -1,6 +1,6 @@
 use super::ruby_text::render_text_with_ruby;
 use dialect_coach_shared::models::dialect::dialect_features;
-use dialect_coach_shared::models::{Language, LanguageOption, Message};
+use dialect_coach_shared::models::{ArabicScript, Dialect, LanguageOption, Message, PersianScript};
 use uuid::Uuid;
 use yew::prelude::*;
 
@@ -61,31 +61,32 @@ fn get_css_classes(is_own: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn language_code(lang: Language) -> &'static str {
-    match lang {
-        Language::Spanish => "es",
-        Language::Arabic => "ar",
-        Language::French => "fr",
-        Language::English => "en",
-        Language::Japanese => "ja",
-        Language::Malay => "ms",
-        Language::Turkish => "tr",
-        Language::Swahili => "sw",
-    }
+fn language_code(dialect: Dialect) -> &'static str {
+    dialect.lang_code()
 }
 
 pub(super) fn font_class(lang_option: &Option<LanguageOption>) -> &'static str {
     match lang_option {
-        Some(LanguageOption::Arabic(script)) => {
-            use dialect_coach_shared::models::ArabicScript;
-            match script {
-                ArabicScript::Naskh => "arabic-naskh",
-                ArabicScript::Ruqa => "arabic-ruqa",
-                ArabicScript::Latin => "arabic-latin",
-                ArabicScript::FullyVoweled => "arabic-naskh",
-            }
-        }
+        Some(LanguageOption::Arabic(script)) => arabic_font_class(*script),
+        Some(LanguageOption::Persian(script)) => persian_font_class(*script),
         _ => "",
+    }
+}
+
+fn arabic_font_class(script: ArabicScript) -> &'static str {
+    match script {
+        ArabicScript::Naskh => "arabic-naskh",
+        ArabicScript::Ruqa => "arabic-ruqa",
+        ArabicScript::Latin => "arabic-latin",
+        ArabicScript::FullyVoweled => "arabic-naskh",
+    }
+}
+
+fn persian_font_class(script: PersianScript) -> &'static str {
+    match script {
+        PersianScript::Naskh | PersianScript::FullyVoweled => "arabic-naskh",
+        PersianScript::Nastaliq => "persian-nastaliq",
+        PersianScript::Latin => "arabic-latin",
     }
 }
 
@@ -134,7 +135,7 @@ fn render_bot_header(props: &MessageBubbleProps) -> Html {
 }
 
 fn render_bubble(props: &MessageBubbleProps, bubble_class: &str) -> Html {
-    let lang = language_code(props.message.metadata.language);
+    let lang = language_code(props.message.metadata.dialect);
     html! {
         <div class={bubble_class.to_string()}>
             {render_delete_button(&props.on_delete, props.message.id)}
@@ -168,7 +169,7 @@ pub fn message_bubble(props: &MessageBubbleProps) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialect_coach_shared::models::{ArabicScript, JapaneseScript};
+    use dialect_coach_shared::models::JapaneseScript;
 
     #[test]
     fn font_class_maps_every_arabic_script() {
@@ -180,15 +181,30 @@ mod tests {
     }
 
     #[test]
-    fn language_code_covers_every_language() {
-        let codes: Vec<&str> = Language::all().into_iter().map(language_code).collect();
-        assert_eq!(codes, ["es", "ar", "fr", "en", "ja", "ms", "tr", "sw"]);
+    fn font_class_maps_every_persian_script() {
+        let class = |script| font_class(&Some(LanguageOption::Persian(script)));
+        assert_eq!(class(PersianScript::Naskh), "arabic-naskh");
+        assert_eq!(class(PersianScript::Nastaliq), "persian-nastaliq");
+        assert_eq!(class(PersianScript::Latin), "arabic-latin");
+        assert_eq!(class(PersianScript::FullyVoweled), "arabic-naskh");
+    }
+
+    #[test]
+    fn language_code_is_the_dialect_lang_code() {
+        for dialect in Dialect::all() {
+            assert_eq!(language_code(dialect), dialect.lang_code());
+        }
+        assert_eq!(language_code(Dialect::PersianTajik), "tg");
+        assert_eq!(language_code(Dialect::PersianTehrani), "fa");
+        assert_eq!(language_code(Dialect::SwahiliNairobi), "sw");
+        assert_eq!(language_code(Dialect::SpanishMexican), "es");
     }
 
     #[test]
     fn font_class_is_empty_for_other_options_and_none() {
         let japanese = Some(LanguageOption::Japanese(JapaneseScript::Kanji));
         assert_eq!(font_class(&japanese), "");
+        assert_eq!(font_class(&Some(LanguageOption::TajikCyrillic)), "");
         assert_eq!(font_class(&None), "");
     }
 }

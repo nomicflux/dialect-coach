@@ -26,6 +26,12 @@ pub fn release(senders: &mut Senders, tx: &UnboundedSender<String>) {
     });
 }
 
+/// Whether a connection is registered as signed in to `user_id`.
+pub fn is_bound(senders: &Senders, tx: &UnboundedSender<String>, user_id: Uuid) -> bool {
+    let bound = senders.get(&user_id);
+    bound.is_some_and(|txs| txs.iter().any(|other| other.same_channel(tx)))
+}
+
 /// Send the user's current usage to every connection signed in to them.
 pub async fn push_usage(connections: &Connections, user_id: Uuid, usage_stats: UsageStats) {
     let senders = connections.lock().await;
@@ -116,5 +122,27 @@ mod tests {
         push_usage(&connections, Uuid::new_v4(), UsageStats::default()).await;
 
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_is_bound_is_true_only_for_the_users_own_connection() {
+        let ((tab1, _rx1), (tab2, _rx2)) = (channel(), channel());
+        let (user, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut senders = Senders::new();
+        bind(&mut senders, &tab1, user);
+        assert!(is_bound(&senders, &tab1, user));
+        assert!(!is_bound(&senders, &tab2, user));
+        assert!(!is_bound(&senders, &tab1, other));
+    }
+
+    #[test]
+    fn test_is_bound_is_false_after_the_connection_moves_to_another_user() {
+        let (tab, _rx) = channel();
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut senders = Senders::new();
+        bind(&mut senders, &tab, first);
+        bind(&mut senders, &tab, second);
+        assert!(!is_bound(&senders, &tab, first));
+        assert!(is_bound(&senders, &tab, second));
     }
 }

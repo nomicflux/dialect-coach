@@ -34,6 +34,7 @@ fn use_session() -> UseReducerHandle<SessionState> {
         SessionState {
             user: None,
             needs_save: false,
+            restores: Vec::new(),
         }
     })
 }
@@ -99,10 +100,15 @@ pub fn app() -> Html {
     let app_state = use_reducer(AppState::default);
     let ui_state = use_reducer(UIState::default);
     let session = use_session();
+    let signed_in = use_mut_ref(|| None);
+    *signed_in.borrow_mut() = session
+        .user
+        .as_ref()
+        .map(|user| (user.user_id, user.revision));
     let _force_save = use_debounced_save(
         &session,
         keep_user_state(&app_state),
-        save_user_state(&app_state, &session),
+        save_user_state(&app_state, &session, &signed_in),
     );
     use_connection(app_state.clone(), session.clone(), ui_state.clone());
     use_error_auto_dismiss(app_state.clone());
