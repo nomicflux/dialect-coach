@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use dialect_coach_shared::{Dialect, Language};
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "corpus-processor")]
@@ -38,6 +39,14 @@ enum Commands {
         /// Output directory for processed documents
         #[arg(short, long, default_value = "output")]
         output: String,
+
+        /// Application YAML used to configure the corpus tagger
+        #[arg(long, default_value = "config.yaml")]
+        config: PathBuf,
+
+        /// Override the endpoint for the selected corpus provider
+        #[arg(long)]
+        llm_base_url: Option<String>,
 
         /// Maximum chunk size in characters
         #[arg(long, default_value = "512")]
@@ -162,6 +171,8 @@ async fn main() -> Result<()> {
             dialect,
             input,
             output,
+            config,
+            llm_base_url,
             chunk_size,
             overlap,
             max_chunks,
@@ -180,17 +191,22 @@ async fn main() -> Result<()> {
             println!();
 
             // Parse dialect
-            let dialect_enum = parse_dialect(&language, &dialect)?;
+            let dialect = parse_dialect(&language, &dialect)?;
+            let channel = llm::load_corpus_channel(&config, llm_base_url.as_deref())?;
 
             // Process the corpus
             processor::process_corpus(
-                &input,
-                &output,
-                dialect_enum,
-                chunk_size,
-                overlap,
-                max_chunks,
-                dry_run,
+                processor::ProcessorConfig {
+                    input_path: &input,
+                    output_path: &output,
+                    dialect,
+                    chunk_size,
+                    overlap,
+                    max_chunks,
+                    dry_run,
+                    concurrency: processor::DEFAULT_CONCURRENCY,
+                },
+                &channel,
             )
             .await?;
 

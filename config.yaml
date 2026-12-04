@@ -35,6 +35,10 @@ llm:
       provider: "openai"
       model: "gpt-5-nano"
       reasoning_effort: "minimal"
+    corpus:
+      provider: openai
+      model: gpt-5-nano
+      reasoning_effort: minimal
 
 tts:
   eleven_labs:

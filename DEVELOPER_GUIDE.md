@@ -562,7 +562,7 @@ trunk serve
 cd corpus-processor
 
 # Process dialect texts; writes processed/arabic_egyptian_enriched.jsonl
-cargo run -- process --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed
+cargo run -- process --config ../config.yaml --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed
 
 # Upload to vector database
 cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use dialect_coach_shared::config::ResolvedChannel;
 use dialect_coach_shared::{Dialect, DialectDocument};
 use futures::stream::{self, StreamExt};
 use std::fs;
@@ -29,14 +30,16 @@ pub struct ProcessorConfig<'a> {
 use crate::chunking::{chunk_text, ChunkConfig};
 use crate::embeddings::EmbeddingService;
 use crate::loaders::load_corpus;
+use crate::llm::LlmClient;
 
 /// Concurrency limit for parallel LLM calls
-const DEFAULT_CONCURRENCY: usize = 10;
+pub const DEFAULT_CONCURRENCY: usize = 10;
 
 /// Process a corpus: load, chunk, then for each chunk: enrich → embed → write (streaming)
 pub async fn process_corpus_with_embedder(
     config: ProcessorConfig<'_>,
     embedding_service: &EmbeddingService,
+    llm_client: Arc<LlmClient>,
 ) -> Result<()> {
     let input_path = config.input_path;
     let output_path = config.output_path;
@@ -81,9 +84,6 @@ pub async fn process_corpus_with_embedder(
     };
 
     let total_count = documents_to_process.len();
-
-    // Initialize LLM Client
-    let llm_client = Arc::new(crate::llm::LlmClient::new()?);
 
     // Counters
     let written_count = Arc::new(AtomicUsize::new(0));
@@ -262,27 +262,20 @@ pub struct EnrichedCorpusRecord {
 
 /// Process corpus wrapper
 pub async fn process_corpus(
-    input_path: &str,
-    output_path: &str,
-    dialect: Dialect,
-    chunk_size: usize,
-    overlap: usize,
-    max_chunks: Option<usize>,
-    dry_run: bool,
+    config: ProcessorConfig<'_>,
+    channel: &ResolvedChannel,
 ) -> Result<()> {
+    let llm_client = Arc::new(LlmClient::new(channel, |name| std::env::var(name).ok())?);
+    let timeout = channel
+        .request_timeout
+        .map_or_else(|| "HTTP client default".to_owned(), |value| format!("{value:?}"));
+    println!(
+        "Corpus tagger: {} ({:?}), model {}, endpoint {}, concurrency {}, timeout {}",
+        channel.provider, channel.driver, channel.model, channel.base_url, config.concurrency, timeout,
+    );
     let embedding_service = EmbeddingService::new()?;
-    let config = ProcessorConfig {
-        input_path,
-        output_path,
-        dialect,
-        chunk_size,
-        overlap,
-        max_chunks,
-        dry_run,
-        concurrency: DEFAULT_CONCURRENCY,
-    };
 
-    process_corpus_with_embedder(config, &embedding_service).await
+    process_corpus_with_embedder(config, &embedding_service, llm_client).await
 }
 
 /// Chunk documents into smaller pieces

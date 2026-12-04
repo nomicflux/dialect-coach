@@ -1,12 +1,39 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use dialect_coach_shared::config::{LlmConfig, ProviderDriver, ResolvedChannel};
 use dialect_coach_shared::Dialect;
-use rig::prelude::*;
-use rig::providers::openai::{
-    self,
-    responses_api::{AdditionalParameters, Reasoning, ReasoningEffort},
-};
+use rig::client::completion::CompletionClient;
+use rig::client::Nothing;
+use rig::completion::message::AssistantContent;
+use rig::completion::{CompletionModel, CompletionRequest, Message};
+use rig::extractor::{Extractor, ExtractorBuilder};
+use rig::http_client::ReqwestClient;
+use rig::one_or_many::OneOrMany;
+use rig::providers::{anthropic, ollama, openai};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::Path;
+
+const ENRICHMENT_OUTPUT_TOKENS: u64 = 4096;
+
+#[derive(Deserialize)]
+struct CorpusConfigFile {
+    llm: LlmConfig,
+}
+
+pub fn load_corpus_channel(path: &Path, base_url: Option<&str>) -> Result<ResolvedChannel> {
+    let contents = std::fs::read_to_string(path)
+        .with_context(|| format!("Cannot read LLM configuration at {}", path.display()))?;
+    let config: CorpusConfigFile = serde_yaml::from_str(&contents)
+        .with_context(|| format!("Invalid LLM configuration at {}", path.display()))?;
+    let channel = config.llm.resolve_channel("corpus")?;
+    match base_url {
+        Some(base_url) => channel
+            .with_base_url(base_url)
+            .context("Invalid --llm-base-url override"),
+        None => Ok(channel),
+    }
+}
 
 #[derive(JsonSchema, Deserialize, Serialize, Debug, Clone)]
 pub enum Intent {
@@ -47,14 +74,110 @@ pub struct EnrichedData {
     pub is_target_dialect: bool,
 }
 
+enum Tagger {
+    OpenAi(Box<Extractor<openai::responses_api::ResponsesCompletionModel, EnrichedData>>),
+    Anthropic(Box<Extractor<anthropic::completion::CompletionModel, EnrichedData>>),
+    Ollama {
+        model: ollama::CompletionModel,
+        think: Option<bool>,
+    },
+}
+
 pub struct LlmClient {
-    client: openai::Client,
+    tagger: Tagger,
+    model_name: String,
 }
 
 impl LlmClient {
-    pub fn new() -> Result<Self> {
-        let client = openai::Client::from_env();
-        Ok(Self { client })
+    pub fn new(
+        channel: &ResolvedChannel,
+        read_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
+        let api_key = channel.api_key(read_env)?;
+        let http_client = match channel.request_timeout {
+            Some(timeout) => ReqwestClient::builder().timeout(timeout).build()?,
+            None => ReqwestClient::default(),
+        };
+
+        let tagger = match channel.driver {
+            ProviderDriver::OpenAi => {
+                let client = openai::Client::builder()
+                    .api_key(api_key.as_deref().context("OpenAI API key is required")?)
+                    .base_url(&channel.base_url)
+                    .http_client(http_client)
+                    .build()?;
+                let builder = ExtractorBuilder::new(client.completion_model(&channel.model));
+                let builder = match &channel.reasoning {
+                    Some(reasoning) => builder
+                        .max_tokens(ENRICHMENT_OUTPUT_TOKENS + u64::from(reasoning.budget))
+                        .additional_params(json!({"reasoning": {"effort": reasoning.effort}})),
+                    None => builder.max_tokens(ENRICHMENT_OUTPUT_TOKENS),
+                };
+                Tagger::OpenAi(Box::new(builder.build()))
+            }
+            ProviderDriver::Anthropic => {
+                let client = anthropic::Client::builder()
+                    .api_key(
+                        api_key
+                            .as_deref()
+                            .context("Anthropic API key is required")?,
+                    )
+                    .base_url(&channel.base_url)
+                    .http_client(http_client)
+                    .build()?;
+                let extractor = ExtractorBuilder::new(client.completion_model(&channel.model))
+                    .max_tokens(ENRICHMENT_OUTPUT_TOKENS)
+                    .build();
+                Tagger::Anthropic(Box::new(extractor))
+            }
+            ProviderDriver::Ollama => {
+                let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
+                let client = ollama::Client::builder()
+                    .api_key(api_key)
+                    .base_url(&channel.base_url)
+                    .http_client(http_client)
+                    .build()?;
+                Tagger::Ollama {
+                    model: client.completion_model(&channel.model),
+                    think: channel.think,
+                }
+            }
+        };
+
+        Ok(Self {
+            tagger,
+            model_name: channel.model.clone(),
+        })
+    }
+
+    async fn extract(&self, prompt: &str) -> Result<EnrichedData> {
+        match &self.tagger {
+            Tagger::OpenAi(extractor) => Ok(extractor.extract(prompt).await?),
+            Tagger::Anthropic(extractor) => Ok(extractor.extract(prompt).await?),
+            Tagger::Ollama { model, think } => {
+                let request = CompletionRequest {
+                    preamble: None,
+                    chat_history: OneOrMany::one(Message::user(prompt)),
+                    documents: vec![],
+                    tools: vec![],
+                    temperature: Some(0.0),
+                    max_tokens: Some(ENRICHMENT_OUTPUT_TOKENS),
+                    tool_choice: None,
+                    additional_params: think.map(|think| json!({"think": think})),
+                    model: None,
+                    output_schema: Some(schemars::schema_for!(EnrichedData)),
+                    record_telemetry_content: false,
+                };
+                let response = model.completion(request).await?;
+                let mut text = String::new();
+                for part in response.choice.iter() {
+                    if let AssistantContent::Text(part) = part {
+                        text.push_str(&part.text);
+                    }
+                }
+                serde_json::from_str(&text).context("Invalid corpus enrichment JSON from Ollama")
+            }
+        }
     }
 
     pub async fn enrich_chunk(
@@ -100,33 +223,14 @@ Input Text: "{text_chunk}"
             t_start.elapsed().as_millis()
         );
 
-        let t_build = std::time::Instant::now();
-
-        // Create AdditionalParameters with low reasoning effort
-        let additional_params = AdditionalParameters {
-            reasoning: Some(Reasoning::new().with_effort(ReasoningEffort::Minimal)),
-            ..Default::default()
-        };
-
-        // Use Extractor with additional_params for reasoning effort
-        let extractor = self
-            .client
-            .extractor::<EnrichedData>("gpt-5-nano")
-            .additional_params(additional_params.to_json())
-            .build();
-
         println!(
-            "  >> [LLM] Extractor built in {:.2}ms",
-            t_build.elapsed().as_millis()
-        );
-
-        println!(
-            "  >> [LLM] Sending request to 'gpt-5-nano' (Prompt len: {} chars)...",
+            "  >> [LLM] Sending request to '{}' (Prompt len: {} chars)...",
+            self.model_name,
             prompt.len()
         );
         let t_exec = std::time::Instant::now();
 
-        let mut result = match extractor.extract(&prompt).await {
+        let mut result = match self.extract(&prompt).await {
             Ok(data) => {
                 println!(
                     "  >> [LLM] Network/Gen Success in {:.2}s. (Safe: {}, Target: {})",
@@ -142,7 +246,7 @@ Input Text: "{text_chunk}"
                     t_exec.elapsed().as_secs_f64(),
                     e
                 );
-                return Err(e.into());
+                return Err(e);
             }
         };
 

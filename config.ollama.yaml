@@ -16,6 +16,9 @@ llm:
   channels:
     ocr:
       request_timeout_seconds: 300
+    corpus:
+      provider: local
+      request_timeout_seconds: 300
 
 tts:
   eleven_labs:

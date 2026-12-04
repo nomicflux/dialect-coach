@@ -121,6 +121,12 @@ pub struct ResolvedChannel {
 }
 
 impl ResolvedChannel {
+    pub fn with_base_url(mut self, base_url: &str) -> Result<Self> {
+        validate_base_url(base_url, &self.channel)?;
+        self.base_url = base_url.into();
+        Ok(self)
+    }
+
     pub fn api_key(&self, read_env: impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
         let read_key = |name| read_env(name).filter(|key| !key.trim().is_empty());
         let key = self.channel_key_env.as_deref().and_then(read_key);
@@ -131,6 +137,19 @@ impl ResolvedChannel {
         }
         Ok(key)
     }
+}
+
+fn validate_base_url(base_url: &str, channel: &str) -> Result<()> {
+    let valid = url::Url::parse(base_url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    });
+    ensure!(valid, "Invalid base_url for {channel} channel");
+    Ok(())
 }
 
 impl TryFrom<LlmConfigFile> for LlmConfig {
@@ -230,15 +249,7 @@ impl LlmConfig {
             .base_url
             .as_deref()
             .unwrap_or_else(|| provider.driver.default_base_url());
-        let valid_url = url::Url::parse(base_url).is_ok_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        });
-        ensure!(valid_url, "Invalid base_url for {name} channel");
+        validate_base_url(base_url, name)?;
         ensure!(
             provider.think.is_none() || provider.driver == ProviderDriver::Ollama,
             "The think option requires an Ollama provider for {name} channel"

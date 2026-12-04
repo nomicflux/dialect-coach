@@ -1,6 +1,7 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::fs;
+use std::path::Path;
 use tempfile::tempdir;
 
 // Note: Tests for "missing QDRANT_URL" scenarios were removed because
@@ -22,8 +23,9 @@ fn test_cli_help() {
 
 #[test]
 fn test_cli_list_dialects() {
+    let directory = tempdir().unwrap();
     let mut cmd = cargo_bin_cmd!("corpus-processor");
-    cmd.arg("list");
+    cmd.current_dir(directory.path()).arg("list");
 
     cmd.assert()
         .success()
@@ -97,6 +99,7 @@ fn test_cli_process_invalid_dialect() {
 
 #[test]
 fn test_cli_process_nonexistent_input() {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.ollama.yaml");
     let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.args([
         "process",
@@ -106,11 +109,45 @@ fn test_cli_process_nonexistent_input() {
         "arabic_egyptian",
         "--input",
         "./nonexistent_path",
+        "--config",
+        config.to_str().unwrap(),
     ]);
 
     cmd.assert()
         .failure()
         .stderr(predicate::str::contains("does not exist"));
+}
+
+#[test]
+fn process_defaults_to_working_directory_configuration() {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("config.yaml"),
+        r#"llm:
+  default_provider: local
+  providers:
+    local:
+      driver: ollama
+      model: test-tagger
+"#,
+    )
+    .unwrap();
+
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
+    cmd.current_dir(directory.path()).args([
+        "process",
+        "--language",
+        "arabic",
+        "--dialect",
+        "arabic_egyptian",
+        "--input",
+        "./test.txt",
+        "--llm-base-url",
+        "http://localhost?query",
+    ]);
+    cmd.assert()
+        .failure()
+        .stderr(predicate::str::contains("Invalid --llm-base-url override"));
 }
 
 #[test]
