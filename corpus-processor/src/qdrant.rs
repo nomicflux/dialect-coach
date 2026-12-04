@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 
 use qdrant_client::qdrant::points_selector::PointsSelectorOneOf;
 
@@ -6,8 +6,8 @@ use qdrant_client::qdrant::points_update_operation::{Operation, SetPayload};
 use qdrant_client::qdrant::{
     Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
     Distance, FieldType, Filter, PointId, PointStruct, PointsIdsList, PointsSelector,
-    PointsUpdateOperation, ScrollPointsBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder,
-    VectorParamsBuilder, VectorParamsMap, VectorsConfig,
+    PointsUpdateOperation, ScrollPointsBuilder, UpdateBatchPointsBuilder, UpdateStatus,
+    UpsertPointsBuilder, VectorParamsBuilder, VectorParamsMap, VectorsConfig,
 };
 use qdrant_client::{Payload, Qdrant};
 use std::collections::HashMap;
@@ -207,10 +207,19 @@ impl QdrantService {
             })
             .collect();
 
-        self.client
+        let response = self
+            .client
             .upsert_points(UpsertPointsBuilder::new(COLLECTION_NAME, points).wait(true))
             .await?;
-
+        let result = response
+            .result
+            .context("Qdrant did not return an upload result")?;
+        let status = UpdateStatus::try_from(result.status)
+            .with_context(|| format!("Unknown Qdrant upload status: {}", result.status))?;
+        ensure!(
+            status == UpdateStatus::Completed,
+            "Qdrant upload did not complete: {status:?}"
+        );
         Ok(())
     }
 

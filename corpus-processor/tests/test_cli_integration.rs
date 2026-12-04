@@ -101,7 +101,8 @@ fn test_cli_process_invalid_dialect() {
 fn test_cli_process_nonexistent_input() {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.ollama.yaml");
     let mut cmd = cargo_bin_cmd!("corpus-processor");
-    cmd.args([
+    let directory = tempdir().unwrap();
+    cmd.current_dir(directory.path()).args([
         "process",
         "--language",
         "arabic",
@@ -113,9 +114,10 @@ fn test_cli_process_nonexistent_input() {
         config.to_str().unwrap(),
     ]);
 
-    cmd.assert()
-        .failure()
-        .stderr(predicate::str::contains("does not exist"));
+    cmd.assert().failure().stderr(predicate::str::contains(
+        "Failed to inspect input ./nonexistent_path",
+    ));
+    assert!(!directory.path().join("output").exists());
 }
 
 #[test]
@@ -148,6 +150,7 @@ fn process_defaults_to_working_directory_configuration() {
     cmd.assert()
         .failure()
         .stderr(predicate::str::contains("Invalid --llm-base-url override"));
+    assert!(!directory.path().join("output").exists());
 }
 
 #[test]
@@ -159,4 +162,3 @@ fn test_cli_upload_missing_input() {
         .failure()
         .stderr(predicate::str::contains("input"));
 }
-

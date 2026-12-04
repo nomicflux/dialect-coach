@@ -7,7 +7,10 @@ use tempfile::tempdir;
 fn test_load_nonexistent_path() {
     let result = load_corpus("./nonexistent/path", Dialect::ArabicEgyptian);
     assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("does not exist"));
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to inspect input ./nonexistent/path"));
 }
 
 #[test]
@@ -76,7 +79,7 @@ fn test_load_csv_missing_content_column() {
 
     let result = load_corpus(file_path.to_str().unwrap(), Dialect::ArabicEgyptian);
     assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("content"));
+    assert!(format!("{:#}", result.unwrap_err()).contains("CSV must have"));
 }
 
 #[test]
@@ -172,10 +175,7 @@ fn test_unsupported_file_format() {
 
     let result = load_corpus(file_path.to_str().unwrap(), Dialect::ArabicEgyptian);
     assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("Unsupported file format"));
+    assert!(format!("{:#}", result.unwrap_err()).contains("Unsupported file format"));
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn test_load_tsv_short_rows() {
     let result = load_corpus(file_path.to_str().unwrap(), Dialect::ArabicEgyptian);
     // Should fail due to inconsistent column count
     assert!(result.is_err());
-    let error = result.unwrap_err().to_string();
+    let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("CSV error"));
 }
 
@@ -230,10 +230,7 @@ fn test_load_json_array_non_objects() {
     fs::write(&file_path, json_content).unwrap();
 
     let result = load_corpus(file_path.to_str().unwrap(), Dialect::ArabicEgyptian);
-    // Numbers in array should succeed but produce no documents
-    assert!(result.is_ok());
-    let docs = result.unwrap();
-    assert!(docs.is_empty()); // No valid content extracted
+    assert!(format!("{:#}", result.unwrap_err()).contains("JSON array entries must be objects"));
 }
 
 #[test]
@@ -317,4 +314,39 @@ fn test_load_csv_malformed() {
 
     let result = load_corpus(file_path2.to_str().unwrap(), Dialect::ArabicEgyptian);
     assert!(result.is_err());
+}
+
+#[test]
+fn directory_skips_unsupported_files_and_reports_malformed_supported_files() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("valid.txt"), "Text").unwrap();
+    std::fs::write(directory.path().join("ignored.other"), "Ignored").unwrap();
+    let input = directory.path().to_str().unwrap();
+    let dialect = dialect_coach_shared::Dialect::ArabicEgyptian;
+    assert_eq!(load_corpus(input, dialect).unwrap().len(), 1);
+
+    for (name, contents) in [
+        ("broken.csv", "content,formality\nText,formal,extra\n"),
+        ("broken.json", r#"[{"content":"valid"},null]"#),
+    ] {
+        let broken = directory.path().join(name);
+        std::fs::write(&broken, contents).unwrap();
+        let error = load_corpus(input, dialect).unwrap_err();
+        assert!(format!("{error:#}").contains(broken.to_str().unwrap()));
+        std::fs::remove_file(broken).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_reports_traversal_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let loop_path = directory.path().join("loop");
+    std::os::unix::fs::symlink(directory.path(), &loop_path).unwrap();
+    let error = load_corpus(
+        directory.path().to_str().unwrap(),
+        dialect_coach_shared::Dialect::ArabicEgyptian,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains(loop_path.to_str().unwrap()));
 }

@@ -4,12 +4,13 @@ mod llm;
 mod loaders;
 mod processor;
 mod qdrant;
+mod upload;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dialect_coach_shared::{Dialect, Language};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -36,7 +37,7 @@ enum Commands {
         #[arg(short, long)]
         input: String,
 
-        /// Output directory for processed documents
+        /// Output directory for <dialect-id>_enriched.jsonl (overwritten on each nonempty normal run)
         #[arg(short, long, default_value = "output")]
         output: String,
 
@@ -152,7 +153,6 @@ async fn get_qdrant_service(
     }
 }
 
-
 #[tokio::main]
 async fn main() -> Result<()> {
     // Load .env file if it exists
@@ -242,96 +242,11 @@ async fn main() -> Result<()> {
             println!("Uploading documents to Qdrant (streaming):");
             println!("  Input: {}\n", input);
 
-            // Connect to Qdrant first
+            let file = fs::File::open(&input)
+                .with_context(|| format!("Failed to open upload file {input}"))?;
             let qdrant = get_qdrant_service(url, api_key).await?;
-
-            // Count total lines for progress
-            let line_count = {
-                let file =
-                    fs::File::open(&input).context(format!("Failed to open file: {}", input))?;
-                BufReader::new(file).lines().count()
-            };
-            println!("📊 Total records in file: {}", line_count);
-
-            // Initialize collection (get vector size from first record)
-            let file = fs::File::open(&input)?;
-            let mut reader = BufReader::new(file);
-            let mut first_line = String::new();
-            reader.read_line(&mut first_line)?;
-            if !first_line.trim().is_empty() {
-                let first_rec: crate::processor::EnrichedCorpusRecord =
-                    serde_json::from_str(&first_line).context("Failed to parse first record")?;
-                let vector_size = first_rec.doc.embedding.len() as u64;
-                qdrant.init_collection(vector_size).await?;
-            }
-
-            // Stream and upload in batches
-            let file = fs::File::open(&input)?;
-            let reader = BufReader::new(file);
-
-            const BATCH_SIZE: usize = 100;
-            let mut batch: Vec<crate::processor::EnrichedCorpusTuple> =
-                Vec::with_capacity(BATCH_SIZE);
-            let mut uploaded_count = 0usize;
-            let mut error_count = 0usize;
-
-            for (line_num, line_result) in reader.lines().enumerate() {
-                let line = match line_result {
-                    Ok(l) => l,
-                    Err(e) => {
-                        eprintln!("[Line {}] ❌ Read error: {}", line_num + 1, e);
-                        error_count += 1;
-                        continue;
-                    }
-                };
-
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                let rec: crate::processor::EnrichedCorpusRecord = match serde_json::from_str(&line)
-                {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("[Line {}] ❌ Parse error: {}", line_num + 1, e);
-                        error_count += 1;
-                        continue;
-                    }
-                };
-
-                batch.push((rec.doc, rec.context_emb, rec.keyword_emb, rec.enriched));
-
-                // Upload when batch is full
-                if batch.len() >= BATCH_SIZE {
-                    if let Err(e) = qdrant.upload_batch(&batch).await {
-                        eprintln!("[Batch] ❌ Upload error: {:?}", e);
-                        error_count += batch.len();
-                    } else {
-                        uploaded_count += batch.len();
-                    }
-
-                    println!(
-                        "[{}/{}] ✅ Uploaded {} records",
-                        uploaded_count, line_count, uploaded_count
-                    );
-                    batch.clear();
-                }
-            }
-
-            // Upload remaining records
-            if !batch.is_empty() {
-                if let Err(e) = qdrant.upload_batch(&batch).await {
-                    eprintln!("[Batch] ❌ Upload error: {:?}", e);
-                    error_count += batch.len();
-                } else {
-                    uploaded_count += batch.len();
-                }
-            }
-
-            println!(
-                "\n✅ Upload complete: {} uploaded, {} errors",
-                uploaded_count, error_count
-            );
+            let uploaded = upload::upload_records(BufReader::new(file), &input, &qdrant).await?;
+            println!("Upload complete: {uploaded} uploaded");
         }
         Commands::Update {
             url,

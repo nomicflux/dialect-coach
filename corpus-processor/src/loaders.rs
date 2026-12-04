@@ -8,59 +8,51 @@ use walkdir::WalkDir;
 pub fn load_corpus(input_path: &str, dialect: Dialect) -> Result<Vec<DialectDocument>> {
     let path = Path::new(input_path);
 
-    if !path.exists() {
-        anyhow::bail!("Input path does not exist: {}", input_path);
-    }
-
-    if path.is_file() {
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("Failed to inspect input {}", path.display()))?;
+    if metadata.is_file() {
         load_single_file(path, dialect)
-    } else {
+    } else if metadata.is_dir() {
         load_directory(path, dialect)
+    } else {
+        anyhow::bail!("Input must be a file or directory: {}", path.display());
     }
 }
 
 /// Load a single corpus file
 fn load_single_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>> {
-    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-
-    match extension {
+    match extension(path) {
         "txt" => load_text_file(path, dialect),
         "csv" => load_csv_file(path, dialect),
         "tsv" => load_tsv_file(path, dialect),
         "json" => load_json_file(path, dialect),
-        _ => {
-            anyhow::bail!("Unsupported file format: {}", extension);
-        }
+        extension => Err(anyhow::anyhow!("Unsupported file format: {extension}")),
     }
+    .with_context(|| format!("Failed to load input file {}", path.display()))
+}
+
+fn extension(path: &Path) -> &str {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
 }
 
 /// Load all supported files from a directory
 fn load_directory(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>> {
     let mut documents = Vec::new();
 
-    for entry in WalkDir::new(path)
-        .follow_links(true)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() {
-            match load_single_file(entry.path(), dialect) {
-                Ok(docs) => {
-                    println!(
-                        "  Loaded {} documents from {}",
-                        docs.len(),
-                        entry.path().display()
-                    );
-                    documents.extend(docs);
-                }
-                Err(e) => {
-                    eprintln!(
-                        "  Warning: Failed to load {}: {}",
-                        entry.path().display(),
-                        e
-                    );
-                }
-            }
+    for entry in WalkDir::new(path).follow_links(true) {
+        let entry = entry.with_context(|| format!("Failed to traverse {}", path.display()))?;
+        if entry.file_type().is_file()
+            && matches!(extension(entry.path()), "txt" | "csv" | "tsv" | "json")
+        {
+            let docs = load_single_file(entry.path(), dialect)?;
+            println!(
+                "  Loaded {} documents from {}",
+                docs.len(),
+                entry.path().display()
+            );
+            documents.extend(docs);
         }
     }
 
@@ -201,27 +193,28 @@ fn load_json_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>>
     };
 
     for item in items {
-        if let Some(obj) = item.as_object() {
-            // Look for content field
-            let content = obj
-                .get("content")
-                .or_else(|| obj.get("text"))
-                .and_then(|v| v.as_str())
-                .context("JSON object must have 'content' or 'text' field")?;
+        let obj = item
+            .as_object()
+            .context("JSON array entries must be objects")?;
+        // Look for content field
+        let content = obj
+            .get("content")
+            .or_else(|| obj.get("text"))
+            .and_then(|v| v.as_str())
+            .context("JSON object must have 'content' or 'text' field")?;
 
-            if content.trim().is_empty() {
-                continue;
-            }
-
-            // Parse formality if present
-            let formality = obj
-                .get("formality")
-                .and_then(|v| v.as_str())
-                .and_then(parse_formality);
-
-            let doc = DialectDocument::new(content.trim().to_string(), dialect, formality);
-            documents.push(doc);
+        if content.trim().is_empty() {
+            continue;
         }
+
+        // Parse formality if present
+        let formality = obj
+            .get("formality")
+            .and_then(|v| v.as_str())
+            .and_then(parse_formality);
+
+        let doc = DialectDocument::new(content.trim().to_string(), dialect, formality);
+        documents.push(doc);
     }
 
     Ok(documents)
