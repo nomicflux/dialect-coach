@@ -19,6 +19,7 @@ llm:
     corpus:
       provider: local
       request_timeout_seconds: 300
+      use_mmap: true
 
 tts:
   eleven_labs:

@@ -8,6 +8,8 @@ services:
 
   ollama:
     image: ollama/ollama:0.40.17
+    ports:
+      - "127.0.0.1:11434:11434"
     mem_limit: "${OLLAMA_MEMORY_LIMIT:-22g}"
     memswap_limit: "${OLLAMA_MEMORY_LIMIT:-22g}"
     environment:

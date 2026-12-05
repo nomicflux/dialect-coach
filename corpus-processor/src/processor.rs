@@ -4,6 +4,7 @@ use dialect_coach_shared::{Dialect, DialectDocument};
 use futures::stream::{self, StreamExt};
 use std::fs;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use tokio::sync::mpsc;
 
@@ -28,10 +29,8 @@ pub struct ProcessorConfig<'a> {
     pub overlap: usize,
     pub max_chunks: Option<usize>,
     pub dry_run: bool,
-    pub concurrency: usize,
+    pub concurrency: NonZeroUsize,
 }
-
-pub const DEFAULT_CONCURRENCY: usize = 10;
 
 #[async_trait::async_trait]
 trait Tagger: Send + Sync + 'static {
@@ -98,8 +97,13 @@ pub async fn process_corpus(config: ProcessorConfig<'_>, channel: &ResolvedChann
                 |value| format!("{value:?}"),
             );
             println!(
-                "Corpus tagger: {} ({:?}), model {}, endpoint {}, timeout {}",
-                channel.provider, channel.driver, channel.model, channel.base_url, timeout,
+                "Corpus tagger: {} ({:?}), model {}, endpoint {}, concurrency {}, timeout {}",
+                channel.provider,
+                channel.driver,
+                channel.model,
+                channel.base_url,
+                config.concurrency,
+                timeout,
             );
             Ok(client)
         },
@@ -131,11 +135,6 @@ where
     E: Fn(String) -> Result<Vec<Vec<f32>>>,
     W: Write,
 {
-    ensure!(
-        (1..=tokio::sync::Semaphore::MAX_PERMITS / 2).contains(&config.concurrency),
-        "Invalid processing concurrency: {}",
-        config.concurrency
-    );
     let documents = load_corpus(config.input_path, config.dialect)?;
     let mut documents = chunk_documents(
         documents,
@@ -155,7 +154,7 @@ where
 
     let tagger = make_tagger()?;
     let mut counts = Counts::default();
-    let concurrency = config.concurrency;
+    let concurrency = config.concurrency.get();
     let dialect = config.dialect;
     println!("Processing {total} chunks (concurrency: {concurrency})");
 
@@ -175,7 +174,8 @@ where
     } else {
         let embed = make_embedder()?;
         let mut writer = make_writer()?;
-        let (sender, mut receiver) = mpsc::channel(concurrency * 2);
+        let channel_capacity = concurrency.saturating_mul(2).min(total);
+        let (sender, mut receiver) = mpsc::channel(channel_capacity);
         let producer = tokio::spawn(async move {
             let mut tagged = stream::iter(documents.into_iter().enumerate())
                 .map(|(index, doc)| {
@@ -368,7 +368,7 @@ mod tests {
             overlap: 50,
             max_chunks: None,
             dry_run: false,
-            concurrency: 1,
+            concurrency: NonZeroUsize::MIN,
         }
     }
 
@@ -428,13 +428,6 @@ mod tests {
             .to_string()
             .contains("inspect input"));
         fs::write(&input, "").unwrap();
-        config.concurrency = 0;
-        assert!(run(config)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("concurrency"));
-        config.concurrency = 1;
         run(config).await.unwrap();
         fs::write(&input, "Text").unwrap();
         config.max_chunks = Some(0);

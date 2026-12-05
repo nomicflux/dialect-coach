@@ -13,12 +13,13 @@ fn example_config(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)
 }
 
-fn channel(driver: &str, endpoint: &str) -> ResolvedChannel {
+fn channel(driver: &str, endpoint: &str, use_mmap: Option<bool>) -> ResolvedChannel {
     let think = if driver == "ollama" {
         "think: false"
     } else {
         ""
     };
+    let mmap_option = use_mmap.map_or_else(String::new, |value| format!("use_mmap: {value}"));
     let mut config = NamedTempFile::new().unwrap();
     write!(
         config,
@@ -40,6 +41,7 @@ fn channel(driver: &str, endpoint: &str) -> ResolvedChannel {
       reasoning_effort: high
       reasoning_budget: 128
       request_timeout_seconds: 1
+      {mmap_option}
 "#
     )
     .unwrap();
@@ -119,6 +121,7 @@ fn actual_configs_resolve_corpus_with_selected_settings_and_credentials() {
     assert_eq!(local.base_url, "http://ollama:11434");
     assert!(!local.model.is_empty());
     assert_eq!(local.think, Some(false));
+    assert_eq!(local.use_mmap, Some(true));
     assert_eq!(local.reasoning, None);
     assert_eq!(local.request_timeout, Some(Duration::from_secs(300)));
     LlmClient::new(&local, |name| panic!("Local tagger read {name}")).unwrap();
@@ -155,7 +158,7 @@ fn endpoint_override_obeys_shared_url_validation() {
 #[tokio::test]
 async fn ollama_sends_native_schema_with_no_cloud_key() {
     let server = MockServer::start().await;
-    let channel = channel("ollama", &format!("{}/local", server.uri()));
+    let channel = channel("ollama", &format!("{}/local", server.uri()), None);
     let client = LlmClient::new(&channel, |name| panic!("Local tagger read {name}")).unwrap();
     mock_reply(
         &server,
@@ -180,6 +183,7 @@ async fn ollama_sends_native_schema_with_no_cloud_key() {
     assert_eq!(body["think"], false);
     assert_eq!(body["options"]["temperature"], 0.0);
     assert_eq!(body["options"]["num_predict"], 4096);
+    assert!(body["options"].get("use_mmap").is_none());
     assert!(body.get("reasoning").is_none());
     assert!(body.get("tools").is_none());
     assert_eq!(body["messages"][0]["role"], "user");
@@ -192,7 +196,7 @@ async fn ollama_sends_native_schema_with_no_cloud_key() {
 #[tokio::test]
 async fn ollama_prompt_identifies_every_shared_dialect() {
     let server = MockServer::start().await;
-    let channel = channel("ollama", &server.uri());
+    let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
     mock_reply(
         &server,
@@ -227,9 +231,36 @@ async fn ollama_prompt_identifies_every_shared_dialect() {
 }
 
 #[tokio::test]
+async fn ollama_sends_explicit_mmap_setting_in_native_options() {
+    let server = MockServer::start().await;
+    for use_mmap in [true, false] {
+        server.reset().await;
+        let channel = channel("ollama", &server.uri(), Some(use_mmap));
+        let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
+        mock_reply(
+            &server,
+            "/api/chat",
+            ollama_reply(&enrichment().to_string()),
+        )
+        .await;
+
+        assert_enrichment(enrich(&client).await.unwrap().unwrap());
+        let body: Value = only_request(&server).await.body_json().unwrap();
+        assert_eq!(
+            body["options"],
+            json!({
+                "temperature": 0.0, "num_predict": 4096, "use_mmap": use_mmap
+            })
+        );
+        assert_eq!(body["think"], false);
+        assert!(body.get("use_mmap").is_none());
+    }
+}
+
+#[tokio::test]
 async fn openai_sends_configured_model_reasoning_and_submit_tool() {
     let server = MockServer::start().await;
-    let channel = channel("openai", &format!("{}/v1", server.uri()));
+    let channel = channel("openai", &format!("{}/v1", server.uri()), None);
     let client = LlmClient::new(&channel, |name| {
         assert_eq!(name, "CORPUS_API_KEY");
         Some("corpus-key".into())
@@ -274,7 +305,7 @@ async fn openai_sends_configured_model_reasoning_and_submit_tool() {
 #[tokio::test]
 async fn anthropic_sends_configured_model_and_submit_tool() {
     let server = MockServer::start().await;
-    let channel = channel("anthropic", &server.uri());
+    let channel = channel("anthropic", &server.uri(), None);
     let client = LlmClient::new(&channel, |name| match name {
         "CORPUS_API_KEY" => None,
         "ANTHROPIC_API_KEY" => Some("anthropic-key".into()),
@@ -318,7 +349,7 @@ async fn anthropic_sends_configured_model_and_submit_tool() {
 #[tokio::test]
 async fn ollama_malformed_replies_and_provider_failure_are_errors() {
     let server = MockServer::start().await;
-    let channel = channel("ollama", &server.uri());
+    let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
     let mut missing_field = enrichment();
     missing_field.as_object_mut().unwrap().remove("is_safe");
@@ -358,7 +389,7 @@ async fn ollama_malformed_replies_and_provider_failure_are_errors() {
 #[tokio::test]
 async fn ollama_obeys_configured_http_request_timeout() {
     let server = MockServer::start().await;
-    let channel = channel("ollama", &server.uri());
+    let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
     mock_reply(
         &server,

@@ -98,6 +98,7 @@ struct ChannelConfig {
     reasoning_budget: Option<u32>,
     reasoning_effort: Option<String>,
     request_timeout_seconds: Option<NonZeroU32>,
+    use_mmap: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +116,7 @@ pub struct ResolvedChannel {
     pub reasoning: Option<ReasoningConfig>,
     pub think: Option<bool>,
     pub request_timeout: Option<Duration>,
+    pub use_mmap: Option<bool>,
     channel: String,
     channel_key_env: Option<String>,
     provider_key_env: Option<String>,
@@ -178,6 +180,7 @@ impl TryFrom<LlmConfigFile> for LlmConfig {
                         reasoning_budget: None,
                         reasoning_effort: Some("minimal".into()),
                         request_timeout_seconds: None,
+                        use_mmap: None,
                     });
                 BTreeMap::from([
                     (
@@ -254,6 +257,11 @@ impl LlmConfig {
             provider.think.is_none() || provider.driver == ProviderDriver::Ollama,
             "The think option requires an Ollama provider for {name} channel"
         );
+        let use_mmap = channel.and_then(|channel| channel.use_mmap);
+        ensure!(
+            use_mmap.is_none() || (name == "corpus" && provider.driver == ProviderDriver::Ollama),
+            "The use_mmap option requires the corpus channel with an Ollama provider"
+        );
 
         let reasoning = if provider.driver == ProviderDriver::OpenAi {
             let budget = overrides
@@ -301,6 +309,7 @@ impl LlmConfig {
             request_timeout: channel
                 .and_then(|channel| channel.request_timeout_seconds)
                 .map(|seconds| Duration::from_secs(u64::from(seconds.get()))),
+            use_mmap,
             channel: name.into(),
             channel_key_env: cloud_key_env
                 .map(|_| format!("{}_API_KEY", inherited_channel.to_ascii_uppercase())),
@@ -431,6 +440,30 @@ channels:
   ocr:
     model: qwen3-vl:8b
 "#;
+
+    #[test]
+    fn use_mmap_is_validated_for_the_selected_channel() {
+        let config: LlmConfig = serde_yaml::from_str(
+            r#"
+default_provider: local
+providers:
+  local: { driver: ollama, model: local-model }
+  hosted: { driver: openai, model: hosted-model }
+channels:
+  corpus: { provider: hosted, use_mmap: false }
+  learning: { use_mmap: true }
+"#,
+        )
+        .unwrap();
+        for invalid in ["corpus", "learning"] {
+            let error = config.resolve_channel(invalid).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The use_mmap option requires the corpus channel with an Ollama provider"
+            );
+        }
+        assert_eq!(config.resolve_channel("response").unwrap().use_mmap, None);
+    }
 
     #[test]
     fn hosted_migration_preserves_effective_channel_settings() {

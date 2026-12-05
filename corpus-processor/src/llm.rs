@@ -80,6 +80,7 @@ enum Tagger {
     Ollama {
         model: ollama::CompletionModel,
         think: Option<bool>,
+        use_mmap: Option<bool>,
     },
 }
 
@@ -140,6 +141,7 @@ impl LlmClient {
                 Tagger::Ollama {
                     model: client.completion_model(&channel.model),
                     think: channel.think,
+                    use_mmap: channel.use_mmap,
                 }
             }
         };
@@ -154,7 +156,18 @@ impl LlmClient {
         match &self.tagger {
             Tagger::OpenAi(extractor) => Ok(extractor.extract(prompt).await?),
             Tagger::Anthropic(extractor) => Ok(extractor.extract(prompt).await?),
-            Tagger::Ollama { model, think } => {
+            Tagger::Ollama {
+                model,
+                think,
+                use_mmap,
+            } => {
+                let mut additional_params = serde_json::Map::new();
+                if let Some(think) = think {
+                    additional_params.insert("think".into(), json!(think));
+                }
+                if let Some(use_mmap) = use_mmap {
+                    additional_params.insert("use_mmap".into(), json!(use_mmap));
+                }
                 let request = CompletionRequest {
                     preamble: None,
                     chat_history: OneOrMany::one(Message::user(prompt)),
@@ -163,7 +176,8 @@ impl LlmClient {
                     temperature: Some(0.0),
                     max_tokens: Some(ENRICHMENT_OUTPUT_TOKENS),
                     tool_choice: None,
-                    additional_params: think.map(|think| json!({"think": think})),
+                    additional_params: (!additional_params.is_empty())
+                        .then_some(additional_params.into()),
                     model: None,
                     output_schema: Some(schemars::schema_for!(EnrichedData)),
                     record_telemetry_content: false,

@@ -45,6 +45,7 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 [dev-dependencies]
 tempfile = "3.8"
 assert_cmd = "2.0"
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 predicates = "3.0" 
 insta = "1.34"
 wiremock = "0.5"

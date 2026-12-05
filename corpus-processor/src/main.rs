@@ -8,9 +8,11 @@ mod upload;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use dialect_coach_shared::config::ProviderDriver;
 use dialect_coach_shared::{Dialect, Language};
 use std::fs;
 use std::io::BufReader;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -59,6 +61,10 @@ enum Commands {
         /// Stop after processing this many chunks (useful for testing)
         #[arg(long)]
         max_chunks: Option<usize>,
+
+        /// Maximum simultaneous tagging requests (default: 1 for Ollama, 10 for hosted)
+        #[arg(long)]
+        concurrency: Option<NonZeroUsize>,
 
         /// Dry run: enrich/filter but do NOT embed/save
         #[arg(long)]
@@ -176,6 +182,7 @@ async fn main() -> Result<()> {
             chunk_size,
             overlap,
             max_chunks,
+            concurrency,
             dry_run,
         } => {
             let parsed_dialect = parse_dialect(&language, &dialect)?;
@@ -193,6 +200,12 @@ async fn main() -> Result<()> {
             println!();
 
             let channel = llm::load_corpus_channel(&config, llm_base_url.as_deref())?;
+            let concurrency = concurrency.unwrap_or_else(|| match channel.driver {
+                ProviderDriver::Ollama => NonZeroUsize::MIN,
+                ProviderDriver::OpenAi | ProviderDriver::Anthropic => {
+                    NonZeroUsize::new(10).unwrap()
+                }
+            });
 
             // Process the corpus
             processor::process_corpus(
@@ -204,7 +217,7 @@ async fn main() -> Result<()> {
                     overlap,
                     max_chunks,
                     dry_run,
-                    concurrency: processor::DEFAULT_CONCURRENCY,
+                    concurrency,
                 },
                 &channel,
             )
