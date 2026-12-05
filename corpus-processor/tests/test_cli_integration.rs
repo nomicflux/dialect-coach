@@ -1,4 +1,5 @@
 use assert_cmd::cargo::cargo_bin_cmd;
+use dialect_coach_shared::{Dialect, Language};
 use predicates::prelude::*;
 use std::fs;
 use std::path::Path;
@@ -27,12 +28,19 @@ fn test_cli_list_dialects() {
     let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.current_dir(directory.path()).arg("list");
 
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("Available languages and dialects"))
-        .stdout(predicate::str::contains("Spanish"))
-        .stdout(predicate::str::contains("Arabic"))
-        .stdout(predicate::str::contains("French"));
+    let assertion = cmd.assert().success();
+    let output = std::str::from_utf8(&assertion.get_output().stdout).unwrap();
+    assert!(output.starts_with("Available languages and dialects:"));
+    for language in Language::all() {
+        let id = serde_json::to_value(language).unwrap();
+        let heading = format!("{} ({}):", language.name(), id.as_str().unwrap());
+        let (_, listed) = output.split_once(&heading).unwrap();
+        let (listed, _) = listed.split_once("\n\n").unwrap();
+        for dialect in Dialect::all_dialects_for_language(language) {
+            let entry = format!("  - {} ({})", dialect.name(), dialect.id());
+            assert!(listed.lines().any(|line| line == entry), "{entry}");
+        }
+    }
 }
 
 #[test]
@@ -76,25 +84,56 @@ fn test_cli_process_missing_input() {
 }
 
 #[test]
-fn test_cli_process_invalid_dialect() {
-    let temp_dir = tempdir().unwrap();
-    let input_file = temp_dir.path().join("test.txt");
-    fs::write(&input_file, "test content").unwrap();
-
-    let mut cmd = cargo_bin_cmd!("corpus-processor");
-    cmd.args([
-        "process",
-        "--language",
-        "arabic",
-        "--dialect",
-        "invalid_dialect",
-        "--input",
-        input_file.to_str().unwrap(),
-    ]);
-
-    cmd.assert()
-        .failure()
-        .stderr(predicate::str::contains("Invalid dialect"));
+fn invalid_language_and_dialect_fail_before_configuration_or_input() {
+    let directory = tempdir().unwrap();
+    for (language, dialect, error) in [
+        (
+            "Kiswahili",
+            "swahili_nairobi",
+            "Invalid language 'Kiswahili'",
+        ),
+        (
+            "arabic",
+            "invalid_dialect",
+            "Invalid dialect 'invalid_dialect'",
+        ),
+        (
+            "arabic",
+            "japanese_tokyo",
+            "Dialect 'japanese_tokyo' belongs to japanese, not 'arabic'",
+        ),
+    ] {
+        let assertion = cargo_bin_cmd!("corpus-processor")
+            .current_dir(directory.path())
+            .args([
+                "process",
+                "--language",
+                language,
+                "--dialect",
+                dialect,
+                "--input",
+                "missing.txt",
+                "--config",
+                "missing.yaml",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(error));
+        let stderr = std::str::from_utf8(&assertion.get_output().stderr).unwrap();
+        if language == "arabic" {
+            assert!(stderr.contains("Valid dialects for 'arabic':"));
+            for dialect in Dialect::all_dialects_for_language(Language::Arabic) {
+                assert!(stderr.contains(dialect.id()));
+            }
+        } else {
+            assert!(stderr.contains("Valid languages:"));
+            for language in Language::all() {
+                let id = serde_json::to_value(language).unwrap();
+                assert!(stderr.contains(id.as_str().unwrap()));
+            }
+        }
+        assert!(!directory.path().join("output").exists());
+    }
 }
 
 #[test]

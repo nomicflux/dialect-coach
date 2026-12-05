@@ -178,6 +178,8 @@ async fn main() -> Result<()> {
             max_chunks,
             dry_run,
         } => {
+            let parsed_dialect = parse_dialect(&language, &dialect)?;
+
             println!("Processing corpus:");
             println!("  Language: {}", language);
             println!("  Dialect: {}", dialect);
@@ -190,8 +192,6 @@ async fn main() -> Result<()> {
             }
             println!();
 
-            // Parse dialect
-            let dialect = parse_dialect(&language, &dialect)?;
             let channel = llm::load_corpus_channel(&config, llm_base_url.as_deref())?;
 
             // Process the corpus
@@ -199,7 +199,7 @@ async fn main() -> Result<()> {
                 processor::ProcessorConfig {
                     input_path: &input,
                     output_path: &output,
-                    dialect,
+                    dialect: parsed_dialect,
                     chunk_size,
                     overlap,
                     max_chunks,
@@ -216,9 +216,8 @@ async fn main() -> Result<()> {
             println!("Available languages and dialects:\n");
 
             for lang in Language::all() {
-                println!("{}:", lang.name());
-                let dialects = Dialect::for_language(lang, true, true);
-                for dialect in dialects {
+                println!("{} ({}):", lang.name(), language_id(lang));
+                for dialect in Dialect::all_dialects_for_language(lang) {
                     println!("  - {} ({})", dialect.name(), dialect.id());
                 }
                 println!();
@@ -298,12 +297,45 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Parse dialect string - ONLY accepts canonical serde ID format
-fn parse_dialect(_language: &str, dialect_name: &str) -> Result<Dialect> {
-    // Use ONLY the canonical serde ID format parsing
-    dialect_name
-        .parse::<Dialect>()
-        .map_err(|e| anyhow::anyhow!("Invalid dialect: {}. {}", dialect_name, e))
+fn language_id(language: Language) -> String {
+    let serde_json::Value::String(id) =
+        serde_json::to_value(language).expect("Language serializes to its canonical ID")
+    else {
+        unreachable!("Language serializes as a string");
+    };
+    id
+}
+
+fn parse_dialect(requested_language: &str, dialect_id: &str) -> Result<Dialect> {
+    let language =
+        serde_json::from_value::<Language>(serde_json::Value::String(requested_language.into()))
+            .map_err(|_| {
+                let valid = Language::all()
+                    .into_iter()
+                    .map(language_id)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                anyhow::anyhow!("Invalid language '{requested_language}'. Valid languages: {valid}")
+            })?;
+    let dialect = Dialect::from_id(dialect_id);
+    if let Some(dialect) = dialect.filter(|dialect| dialect.language() == language) {
+        return Ok(dialect);
+    }
+
+    let valid = Dialect::all_dialects_for_language(language)
+        .iter()
+        .map(Dialect::id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match dialect {
+        Some(dialect) => anyhow::bail!(
+            "Dialect '{dialect_id}' belongs to {}, not '{requested_language}'. Valid dialects for '{requested_language}': {valid}",
+            language_id(dialect.language())
+        ),
+        None => anyhow::bail!(
+            "Invalid dialect '{dialect_id}'. Valid dialects for '{requested_language}': {valid}"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -334,25 +366,37 @@ mod tests {
 
     #[test]
     fn test_parse_dialect_valid() {
-        // Test valid dialect IDs
-        assert_eq!(
-            parse_dialect("arabic", "arabic_egyptian").unwrap(),
-            Dialect::ArabicEgyptian
-        );
-        assert_eq!(
-            parse_dialect("spanish", "spanish_mexican").unwrap(),
-            Dialect::SpanishMexican
-        );
-        assert_eq!(
-            parse_dialect("french", "french_quebecois").unwrap(),
-            Dialect::FrenchQuebecois
-        );
+        for language in Language::all() {
+            let language_id = language_id(language);
+            for dialect in Dialect::all_dialects_for_language(language) {
+                let cli = Cli::try_parse_from([
+                    "corpus-processor",
+                    "process",
+                    "--language",
+                    &language_id,
+                    "--dialect",
+                    dialect.id(),
+                    "--input",
+                    "example.txt",
+                ])
+                .unwrap();
+                let Commands::Process {
+                    language,
+                    dialect: dialect_id,
+                    ..
+                } = cli.command
+                else {
+                    panic!("Expected process command");
+                };
+                assert_eq!(parse_dialect(&language, &dialect_id).unwrap(), dialect);
+            }
+        }
     }
 
     #[test]
     fn test_parse_dialect_invalid() {
         // Test invalid dialect IDs
-        let result = parse_dialect("invalid", "nonexistent_dialect");
+        let result = parse_dialect("arabic", "nonexistent_dialect");
         assert!(result.is_err());
         let error = result.unwrap_err().to_string();
         assert!(error.contains("Invalid dialect"));

@@ -1,6 +1,6 @@
 use corpus_processor::llm::{load_corpus_channel, EnrichedData, LlmClient};
 use dialect_coach_shared::config::{ProviderDriver, ResolvedChannel};
-use dialect_coach_shared::Dialect;
+use dialect_coach_shared::{Dialect, Language};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -187,6 +187,43 @@ async fn ollama_sends_native_schema_with_no_cloud_key() {
         .as_str()
         .unwrap()
         .contains("An example chunk."));
+}
+
+#[tokio::test]
+async fn ollama_prompt_identifies_every_shared_dialect() {
+    let server = MockServer::start().await;
+    let channel = channel("ollama", &server.uri());
+    let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
+    mock_reply(
+        &server,
+        "/api/chat",
+        ollama_reply(&enrichment().to_string()),
+    )
+    .await;
+
+    let dialects: Vec<_> = Language::all()
+        .into_iter()
+        .flat_map(Dialect::all_dialects_for_language)
+        .collect();
+    for dialect in &dialects {
+        assert_enrichment(
+            client
+                .enrich_chunk("Example", *dialect)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), dialects.len());
+    for (request, dialect) in requests.iter().zip(dialects) {
+        let body: Value = request.body_json().unwrap();
+        let identity = format!("{} ({})", dialect.name(), dialect.id());
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&identity));
+    }
 }
 
 #[tokio::test]

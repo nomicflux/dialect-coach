@@ -379,6 +379,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exports_every_shared_dialect_under_its_canonical_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("example.txt");
+        let output = directory.path().join("output.jsonl");
+        fs::write(&input, "Example corpus input").unwrap();
+
+        for language in dialect_coach_shared::Language::all() {
+            for dialect in Dialect::all_dialects_for_language(language) {
+                let config = ProcessorConfig {
+                    dialect,
+                    ..config(input.to_str().unwrap(), output.to_str().unwrap())
+                };
+                process_with(
+                    config,
+                    || Ok(TestTagger::default()),
+                    || Ok(good_embed),
+                    || fs::File::create(&output).map_err(Into::into),
+                )
+                .await
+                .unwrap();
+
+                let record: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+                assert_eq!(record["doc"]["dialect"], dialect.id());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_or_empty_work_never_initializes_services_or_output() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("input.txt");
