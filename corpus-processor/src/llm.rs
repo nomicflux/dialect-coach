@@ -3,15 +3,13 @@ use dialect_coach_shared::config::{LlmConfig, ProviderDriver, ResolvedChannel};
 use dialect_coach_shared::Dialect;
 use rig::client::completion::CompletionClient;
 use rig::client::Nothing;
-use rig::completion::message::AssistantContent;
-use rig::completion::{CompletionModel, CompletionRequest, Message};
+use rig::completion::CompletionModel;
 use rig::extractor::{Extractor, ExtractorBuilder};
 use rig::http_client::ReqwestClient;
-use rig::one_or_many::OneOrMany;
 use rig::providers::{anthropic, ollama, openai};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 
 const ENRICHMENT_OUTPUT_TOKENS: u64 = 4096;
@@ -77,11 +75,20 @@ pub struct EnrichedData {
 enum Tagger {
     OpenAi(Box<Extractor<openai::responses_api::ResponsesCompletionModel, EnrichedData>>),
     Anthropic(Box<Extractor<anthropic::completion::CompletionModel, EnrichedData>>),
-    Ollama {
-        model: ollama::CompletionModel,
-        think: Option<bool>,
-        use_mmap: Option<bool>,
-    },
+    Ollama(Box<Extractor<ollama::CompletionModel, EnrichedData>>),
+}
+
+fn corpus_extractor<M: CompletionModel>(
+    model: M,
+    max_tokens: u64,
+    additional_params: Option<Value>,
+) -> Box<Extractor<M, EnrichedData>> {
+    let builder = ExtractorBuilder::new(model).max_tokens(max_tokens);
+    let builder = match additional_params {
+        Some(params) => builder.additional_params(params),
+        None => builder,
+    };
+    Box::new(builder.build())
 }
 
 pub struct LlmClient {
@@ -107,14 +114,18 @@ impl LlmClient {
                     .base_url(&channel.base_url)
                     .http_client(http_client)
                     .build()?;
-                let builder = ExtractorBuilder::new(client.completion_model(&channel.model));
-                let builder = match &channel.reasoning {
-                    Some(reasoning) => builder
-                        .max_tokens(ENRICHMENT_OUTPUT_TOKENS + u64::from(reasoning.budget))
-                        .additional_params(json!({"reasoning": {"effort": reasoning.effort}})),
-                    None => builder.max_tokens(ENRICHMENT_OUTPUT_TOKENS),
+                let (reasoning_budget, params) = match &channel.reasoning {
+                    Some(reasoning) => (
+                        u64::from(reasoning.budget),
+                        Some(json!({"reasoning": {"effort": reasoning.effort}})),
+                    ),
+                    None => (0, None),
                 };
-                Tagger::OpenAi(Box::new(builder.build()))
+                Tagger::OpenAi(corpus_extractor(
+                    client.completion_model(&channel.model),
+                    ENRICHMENT_OUTPUT_TOKENS + reasoning_budget,
+                    params,
+                ))
             }
             ProviderDriver::Anthropic => {
                 let client = anthropic::Client::builder()
@@ -126,10 +137,11 @@ impl LlmClient {
                     .base_url(&channel.base_url)
                     .http_client(http_client)
                     .build()?;
-                let extractor = ExtractorBuilder::new(client.completion_model(&channel.model))
-                    .max_tokens(ENRICHMENT_OUTPUT_TOKENS)
-                    .build();
-                Tagger::Anthropic(Box::new(extractor))
+                Tagger::Anthropic(corpus_extractor(
+                    client.completion_model(&channel.model),
+                    ENRICHMENT_OUTPUT_TOKENS,
+                    None,
+                ))
             }
             ProviderDriver::Ollama => {
                 let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
@@ -138,11 +150,18 @@ impl LlmClient {
                     .base_url(&channel.base_url)
                     .http_client(http_client)
                     .build()?;
-                Tagger::Ollama {
-                    model: client.completion_model(&channel.model),
-                    think: channel.think,
-                    use_mmap: channel.use_mmap,
+                let mut params = json!({"temperature": 0.0});
+                if let Some(think) = channel.think {
+                    params["think"] = json!(think);
                 }
+                if let Some(use_mmap) = channel.use_mmap {
+                    params["use_mmap"] = json!(use_mmap);
+                }
+                Tagger::Ollama(corpus_extractor(
+                    client.completion_model(&channel.model),
+                    ENRICHMENT_OUTPUT_TOKENS,
+                    Some(params),
+                ))
             }
         };
 
@@ -153,45 +172,12 @@ impl LlmClient {
     }
 
     async fn extract(&self, prompt: &str) -> Result<EnrichedData> {
-        match &self.tagger {
-            Tagger::OpenAi(extractor) => Ok(extractor.extract(prompt).await?),
-            Tagger::Anthropic(extractor) => Ok(extractor.extract(prompt).await?),
-            Tagger::Ollama {
-                model,
-                think,
-                use_mmap,
-            } => {
-                let mut additional_params = serde_json::Map::new();
-                if let Some(think) = think {
-                    additional_params.insert("think".into(), json!(think));
-                }
-                if let Some(use_mmap) = use_mmap {
-                    additional_params.insert("use_mmap".into(), json!(use_mmap));
-                }
-                let request = CompletionRequest {
-                    preamble: None,
-                    chat_history: OneOrMany::one(Message::user(prompt)),
-                    documents: vec![],
-                    tools: vec![],
-                    temperature: Some(0.0),
-                    max_tokens: Some(ENRICHMENT_OUTPUT_TOKENS),
-                    tool_choice: None,
-                    additional_params: (!additional_params.is_empty())
-                        .then_some(additional_params.into()),
-                    model: None,
-                    output_schema: Some(schemars::schema_for!(EnrichedData)),
-                    record_telemetry_content: false,
-                };
-                let response = model.completion(request).await?;
-                let mut text = String::new();
-                for part in response.choice.iter() {
-                    if let AssistantContent::Text(part) = part {
-                        text.push_str(&part.text);
-                    }
-                }
-                serde_json::from_str(&text).context("Invalid corpus enrichment JSON from Ollama")
-            }
-        }
+        let result = match &self.tagger {
+            Tagger::OpenAi(extractor) => extractor.extract(prompt).await,
+            Tagger::Anthropic(extractor) => extractor.extract(prompt).await,
+            Tagger::Ollama(extractor) => extractor.extract(prompt).await,
+        };
+        Ok(result?)
     }
 
     pub async fn enrich_chunk(
@@ -199,6 +185,7 @@ impl LlmClient {
         text_chunk: &str,
         dialect: Dialect,
     ) -> Result<Option<EnrichedData>> {
+        let language_name = dialect.language().name();
         let dialect_name = dialect.name();
         let dialect_id = dialect.id();
 
@@ -206,21 +193,27 @@ impl LlmClient {
         println!("  >> [LLM] Preparing request...");
 
         let prompt = format!(
-            r#"Role: You are an expert linguist specializing in {dialect_name} ({dialect_id}).
+            r#"Role: You are an expert linguist specializing in {language_name}. The target dialect is {dialect_name} ({dialect_id}).
 Task: Analyze the provided text chunk for a RAG retrieval system.
 
 1. Context Triggers: Generate 3 distinct conversational turns in {dialect_name} that would ELICIT this text as a response.
    - STRICTLY use {dialect_name} (with selected Code Switching if common in {dialect_name}).
-   - DO NOT use English. The Context MUST be in {dialect_name}.
    - Focus on the conversational flow: What did the OTHER person say immediately before this?
 
 2. Keywords: Extract ALL substantive vocabulary terms in their dictionary form (lemma).
    - Exclude: Articles, particles, conjunctions, prepositions, common adjectives/adverbs (e.g., "very", "too").
    - Include: Nouns (dictionary form), Verbs (dictionary form), uncommon adjectives/adverbs.
    - Include slang terms if present.
+   - For context triggers and keywords, preserve the source writing system and script variant.
+     Keep Simplified or Traditional Chinese as used in the input, and preserve Persian script or
+     Tajik Cyrillic as used in the input. Do not transliterate or translate these fields.
 
 3. Filtration (CRITICAL):
-   - If the text is ALL-ENGLISH (no target dialect present) and NO Code-switching, mark `is_target_dialect` as false.
+   - Check both the target language ({language_name}) and dialect ({dialect_name}). Use vocabulary,
+     grammar, and usage to distinguish dialects of the same language.
+   - Mark `is_target_dialect` as false if the text is in a different language or dialect.
+     Allow natural code-switching when the target dialect is present. All-English text is valid
+     when the target is an English dialect and the usage fits that dialect.
    - If the text contains URIs or Banned Subjects (Hate speech/Explicit), mark `is_safe` as false.
    - NOTE: Use the structured output fields `is_safe` and `is_target_dialect`.
 
@@ -229,8 +222,6 @@ Task: Analyze the provided text chunk for a RAG retrieval system.
 
 Input Text: "{text_chunk}"
 "#,
-            dialect_name = dialect_name,
-            dialect_id = dialect_id,
         );
         println!(
             "  >> [LLM] Prompt prepared in {:.2}ms",

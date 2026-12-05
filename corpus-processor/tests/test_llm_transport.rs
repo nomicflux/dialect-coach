@@ -56,13 +56,63 @@ fn enrichment() -> Value {
     })
 }
 
-fn ollama_reply(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "model": "configured-tagger",
-        "created_at": "2026-01-01T00:00:00Z",
-        "message": {"role": "assistant", "content": text, "thinking": "Not enrichment JSON"},
-        "done": true, "done_reason": "stop", "prompt_eval_count": 13, "eval_count": 9
-    }))
+fn provider_reply(driver: ProviderDriver, submission: Option<Value>) -> ResponseTemplate {
+    // A successful HTTP reply with JSON in assistant text still lacks a submit call.
+    let text = enrichment().to_string();
+    let body = match driver {
+        ProviderDriver::Ollama => {
+            let message = match submission {
+                Some(arguments) => json!({
+                    "role": "assistant", "content": "", "thinking": "Not enrichment JSON",
+                    "tool_calls": [{"function": {"name": "submit", "arguments": arguments}}]
+                }),
+                None => json!({"role": "assistant", "content": text}),
+            };
+            json!({
+                "model": "configured-tagger", "created_at": "2026-01-01T00:00:00Z",
+                "message": message, "done": true, "done_reason": "stop",
+                "prompt_eval_count": 13, "eval_count": 9
+            })
+        }
+        ProviderDriver::OpenAi => {
+            let output = match submission {
+                Some(arguments) => json!({
+                    "type": "function_call", "id": "fc_test", "call_id": "call_test",
+                    "name": "submit", "status": "completed", "arguments": arguments.to_string()
+                }),
+                None => json!({
+                    "type": "message", "id": "msg_test", "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}]
+                }),
+            };
+            json!({
+                "id": "resp_test", "object": "response", "created_at": 0,
+                "status": "completed", "model": "configured-tagger", "tools": [],
+                "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+                "output": [output]
+            })
+        }
+        ProviderDriver::Anthropic => {
+            let (reason, content) = match submission {
+                Some(input) => (
+                    "tool_use",
+                    json!({"type": "tool_use", "id": "tool_test", "name": "submit", "input": input}),
+                ),
+                None => ("end_turn", json!({"type": "text", "text": text})),
+            };
+            json!({
+                "id": "msg_test", "type": "message", "model": "configured-tagger",
+                "role": "assistant", "stop_reason": reason, "content": [content],
+                "usage": {"input_tokens": 3, "output_tokens": 1}
+            })
+        }
+    };
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+fn ollama_reply(submission: Value) -> ResponseTemplate {
+    provider_reply(ProviderDriver::Ollama, Some(submission))
 }
 
 async fn mock_reply(server: &MockServer, endpoint: &str, response: ResponseTemplate) {
@@ -156,16 +206,11 @@ fn endpoint_override_obeys_shared_url_validation() {
 }
 
 #[tokio::test]
-async fn ollama_sends_native_schema_with_no_cloud_key() {
+async fn ollama_sends_submit_tool_with_no_cloud_key() {
     let server = MockServer::start().await;
     let channel = channel("ollama", &format!("{}/local", server.uri()), None);
     let client = LlmClient::new(&channel, |name| panic!("Local tagger read {name}")).unwrap();
-    mock_reply(
-        &server,
-        "/local/api/chat",
-        ollama_reply(&enrichment().to_string()),
-    )
-    .await;
+    mock_reply(&server, "/local/api/chat", ollama_reply(enrichment())).await;
 
     assert_enrichment(enrich(&client).await.unwrap().unwrap());
     let request = only_request(&server).await;
@@ -175,19 +220,17 @@ async fn ollama_sends_native_schema_with_no_cloud_key() {
         .any(|name| name.as_str() == "authorization"));
     let body: Value = request.body_json().unwrap();
     assert_eq!(body["model"], "configured-tagger");
-    assert_eq!(
-        body["format"],
-        serde_json::to_value(schemars::schema_for!(EnrichedData)).unwrap()
-    );
+    assert!(body.get("format").is_none());
     assert_eq!(body["stream"], false);
     assert_eq!(body["think"], false);
     assert_eq!(body["options"]["temperature"], 0.0);
     assert_eq!(body["options"]["num_predict"], 4096);
     assert!(body["options"].get("use_mmap").is_none());
     assert!(body.get("reasoning").is_none());
-    assert!(body.get("tools").is_none());
-    assert_eq!(body["messages"][0]["role"], "user");
-    assert!(body["messages"][0]["content"]
+    assert_eq!(body["tools"][0]["function"]["name"], "submit");
+    assert_eq!(body["messages"][0]["role"], "system");
+    assert_eq!(body["messages"][1]["role"], "user");
+    assert!(body["messages"][1]["content"]
         .as_str()
         .unwrap()
         .contains("An example chunk."));
@@ -198,12 +241,7 @@ async fn ollama_prompt_identifies_every_shared_dialect() {
     let server = MockServer::start().await;
     let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
-    mock_reply(
-        &server,
-        "/api/chat",
-        ollama_reply(&enrichment().to_string()),
-    )
-    .await;
+    mock_reply(&server, "/api/chat", ollama_reply(enrichment())).await;
 
     let dialects: Vec<_> = Language::all()
         .into_iter()
@@ -223,10 +261,74 @@ async fn ollama_prompt_identifies_every_shared_dialect() {
     for (request, dialect) in requests.iter().zip(dialects) {
         let body: Value = request.body_json().unwrap();
         let identity = format!("{} ({})", dialect.name(), dialect.id());
-        assert!(body["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains(&identity));
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.contains(&identity));
+        assert!(prompt.contains(&format!("target language ({})", dialect.language().name())));
+    }
+}
+
+#[tokio::test]
+async fn ollama_tagging_request_preserves_target_and_input_script() {
+    let server = MockServer::start().await;
+    let channel = channel("ollama", &server.uri(), None);
+    let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
+
+    for (dialect, source, triggers, keyword) in [
+        (
+            Dialect::EnglishGeneralAmerican,
+            "Could you grab a cart at the grocery store? I'll wait by the elevator.",
+            [
+                "Can I help with anything?",
+                "What should I do while you wait?",
+                "Should I meet you here or get something first?",
+            ],
+            "grocery store",
+        ),
+        (
+            Dialect::MandarinPutonghua,
+            "我们坐地铁去吧。",
+            ["怎么去？", "坐什么车？", "要打车吗？"],
+            "地铁",
+        ),
+        (
+            Dialect::MandarinTaiwanese,
+            "我們搭捷運去吧。",
+            ["怎麼去？", "搭什麼車？", "要坐計程車嗎？"],
+            "捷運",
+        ),
+        (
+            Dialect::PersianTehrani,
+            "با مترو بریم.",
+            ["چی کار کنیم؟", "چطوری بریم؟", "با ماشین بریم؟"],
+            "مترو",
+        ),
+        (
+            Dialect::PersianTajik,
+            "Бо метро меравем.",
+            ["Чӣ кор мекунем?", "Чӣ хел меравем?", "Бо мошин равем?"],
+            "метро",
+        ),
+    ] {
+        server.reset().await;
+        let mut reply = enrichment();
+        reply["context_triggers"] = json!(triggers);
+        reply["keywords"] = json!([keyword]);
+        mock_reply(&server, "/api/chat", ollama_reply(reply)).await;
+
+        let result = client.enrich_chunk(source, dialect).await.unwrap().unwrap();
+        assert_eq!(result.context_triggers, triggers);
+        assert_eq!(result.keywords, [keyword]);
+        let body: Value = only_request(&server).await.body_json().unwrap();
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.contains(source));
+        assert!(prompt.contains("Generate 3 distinct conversational turns"));
+        assert!(prompt.contains("would ELICIT this text as a response"));
+        assert!(prompt.contains("What did the OTHER person say immediately before this?"));
+        assert!(prompt.contains("Code Switching if common"));
+        assert!(prompt.contains("dialects of the same language"));
+        assert!(prompt.contains("Allow natural code-switching when the target dialect is present"));
+        assert!(prompt.contains("when the target is an English dialect"));
+        assert!(prompt.contains("preserve the source writing system and script variant"));
     }
 }
 
@@ -237,12 +339,7 @@ async fn ollama_sends_explicit_mmap_setting_in_native_options() {
         server.reset().await;
         let channel = channel("ollama", &server.uri(), Some(use_mmap));
         let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
-        mock_reply(
-            &server,
-            "/api/chat",
-            ollama_reply(&enrichment().to_string()),
-        )
-        .await;
+        mock_reply(&server, "/api/chat", ollama_reply(enrichment())).await;
 
         assert_enrichment(enrich(&client).await.unwrap().unwrap());
         let body: Value = only_request(&server).await.body_json().unwrap();
@@ -266,19 +363,10 @@ async fn openai_sends_configured_model_reasoning_and_submit_tool() {
         Some("corpus-key".into())
     })
     .unwrap();
-    let response = json!({
-        "id": "resp_test", "object": "response", "created_at": 0,
-        "status": "completed", "model": channel.model, "tools": [],
-        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
-        "output": [{
-            "type": "function_call", "id": "fc_test", "call_id": "call_test",
-            "name": "submit", "status": "completed", "arguments": enrichment().to_string()
-        }]
-    });
     mock_reply(
         &server,
         "/v1/responses",
-        ResponseTemplate::new(200).set_body_json(response),
+        provider_reply(channel.driver, Some(enrichment())),
     )
     .await;
 
@@ -312,18 +400,10 @@ async fn anthropic_sends_configured_model_and_submit_tool() {
         _ => panic!("Anthropic tagger read {name}"),
     })
     .unwrap();
-    let response = json!({
-        "id": "msg_test", "type": "message", "model": channel.model,
-        "role": "assistant", "stop_reason": "tool_use",
-        "content": [{
-            "type": "tool_use", "id": "tool_test", "name": "submit", "input": enrichment()
-        }],
-        "usage": {"input_tokens": 3, "output_tokens": 1}
-    });
     mock_reply(
         &server,
         "/v1/messages",
-        ResponseTemplate::new(200).set_body_json(response),
+        provider_reply(channel.driver, Some(enrichment())),
     )
     .await;
 
@@ -347,31 +427,118 @@ async fn anthropic_sends_configured_model_and_submit_tool() {
 }
 
 #[tokio::test]
-async fn ollama_malformed_replies_and_provider_failure_are_errors() {
+async fn all_providers_send_the_same_extraction_task_and_parse_submissions() {
+    let mut expected_task = None;
+    for (driver, base_path, endpoint) in [
+        ("ollama", "", "/api/chat"),
+        ("openai", "/v1", "/v1/responses"),
+        ("anthropic", "", "/v1/messages"),
+    ] {
+        let server = MockServer::start().await;
+        let channel = channel(driver, &format!("{}{base_path}", server.uri()), None);
+        let client = LlmClient::new(&channel, |_| {
+            assert_ne!(driver, "ollama");
+            Some("test-key".into())
+        })
+        .unwrap();
+        mock_reply(
+            &server,
+            endpoint,
+            provider_reply(channel.driver, Some(enrichment())),
+        )
+        .await;
+
+        assert_enrichment(enrich(&client).await.unwrap().unwrap());
+        let body: Value = only_request(&server).await.body_json().unwrap();
+        let (preamble, prompt, tool, schema) = match channel.driver {
+            ProviderDriver::Ollama => {
+                let tool = &body["tools"][0]["function"];
+                (
+                    &body["messages"][0]["content"],
+                    &body["messages"][1]["content"],
+                    tool,
+                    &tool["parameters"],
+                )
+            }
+            ProviderDriver::OpenAi => {
+                let tool = &body["tools"][0];
+                (
+                    &body["instructions"],
+                    &body["input"][0]["content"][0]["text"],
+                    tool,
+                    &tool["parameters"],
+                )
+            }
+            ProviderDriver::Anthropic => {
+                let tool = &body["tools"][0];
+                (
+                    &body["system"][0]["text"],
+                    &body["messages"][0]["content"][0]["text"],
+                    tool,
+                    &tool["input_schema"],
+                )
+            }
+        };
+        assert_eq!(tool["name"], "submit");
+        assert_eq!(
+            tool["description"],
+            "Submit the structured data you extracted from the provided text."
+        );
+        // Rig trims surrounding whitespace when lifting OpenAI Responses instructions.
+        let preamble = preamble.as_str().unwrap().trim();
+        assert!(preamble.contains("ALWAYS CALL THE `submit` function"));
+        assert!(prompt.as_str().unwrap().contains("An example chunk."));
+        let task = (preamble.to_owned(), prompt.clone(), schema.clone());
+        if let Some(expected) = &expected_task {
+            assert_eq!(&task, expected, "{driver} extraction task");
+        } else {
+            expected_task = Some(task);
+        }
+
+        for field in ["is_safe", "is_target_dialect"] {
+            server.reset().await;
+            let mut reply = enrichment();
+            reply[field] = json!(false);
+            mock_reply(
+                &server,
+                endpoint,
+                provider_reply(channel.driver, Some(reply)),
+            )
+            .await;
+            assert!(enrich(&client).await.unwrap().is_none(), "{driver} {field}");
+        }
+
+        let mut missing_field = enrichment();
+        missing_field.as_object_mut().unwrap().remove("is_safe");
+        let mut invalid_enum = enrichment();
+        invalid_enum["formality"] = json!("professional_casual");
+        for (submission, expected_error) in [
+            (Some(missing_field), "missing field"),
+            (Some(invalid_enum), "unknown variant"),
+            (None, "No data extracted"),
+        ] {
+            server.reset().await;
+            mock_reply(
+                &server,
+                endpoint,
+                provider_reply(channel.driver, submission),
+            )
+            .await;
+            let error = enrich(&client).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains(expected_error),
+                "{driver}: {error:#}"
+            );
+            only_request(&server).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn ollama_provider_failure_is_an_error() {
     let server = MockServer::start().await;
     let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
-    let mut missing_field = enrichment();
-    missing_field.as_object_mut().unwrap().remove("is_safe");
-    let mut invalid_enum = enrichment();
-    invalid_enum["formality"] = json!("professional_casual");
-    for text in [
-        String::new(),
-        "{not JSON".into(),
-        missing_field.to_string(),
-        invalid_enum.to_string(),
-    ] {
-        server.reset().await;
-        mock_reply(&server, "/api/chat", ollama_reply(&text)).await;
-        let error = enrich(&client).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Invalid corpus enrichment JSON from Ollama"
-        );
-        only_request(&server).await;
-    }
-
-    server.reset().await;
     mock_reply(
         &server,
         "/api/chat",
@@ -394,7 +561,7 @@ async fn ollama_obeys_configured_http_request_timeout() {
     mock_reply(
         &server,
         "/api/chat",
-        ollama_reply(&enrichment().to_string()).set_delay(Duration::from_secs(3)),
+        ollama_reply(enrichment()).set_delay(Duration::from_secs(3)),
     )
     .await;
 

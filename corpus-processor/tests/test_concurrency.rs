@@ -33,7 +33,11 @@ async fn delayed_enrichment(State(counts): State<Arc<RequestCounts>>) -> Json<Va
     });
     Json(json!({
         "model": "local-tagger", "created_at": "2026-01-01T00:00:00Z",
-        "message": {"role": "assistant", "content": enrichment.to_string()},
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "submit", "arguments": enrichment}}]
+        },
         "done": true, "done_reason": "stop"
     }))
 }

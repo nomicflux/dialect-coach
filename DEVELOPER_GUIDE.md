@@ -564,6 +564,9 @@ cd corpus-processor
 # Process dialect texts; writes processed/arabic_egyptian_enriched.jsonl
 cargo run -- process --config ../config.yaml --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed
 
+# Process dialect texts from the host using the running Compose Ollama service
+cargo run -- process --config ../config.ollama.yaml --llm-base-url http://127.0.0.1:11434 --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed
+
 # Upload to vector database
 cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl
 
