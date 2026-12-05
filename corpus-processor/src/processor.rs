@@ -135,14 +135,13 @@ where
     E: Fn(String) -> Result<Vec<Vec<f32>>>,
     W: Write,
 {
+    let chunk_config = ChunkConfig {
+        max_chunk_size: config.chunk_size,
+        overlap: config.overlap,
+    };
+    chunk_config.validate()?;
     let documents = load_corpus(config.input_path, config.dialect)?;
-    let mut documents = chunk_documents(
-        documents,
-        &ChunkConfig {
-            max_chunk_size: config.chunk_size,
-            overlap: config.overlap,
-        },
-    )?;
+    let mut documents = chunk_documents(documents, &chunk_config)?;
     if let Some(maximum) = config.max_chunks {
         documents.truncate(maximum);
     }
@@ -307,6 +306,7 @@ pub fn chunk_documents(
     documents: Vec<DialectDocument>,
     config: &ChunkConfig,
 ) -> Result<Vec<DialectDocument>> {
+    config.validate()?;
     let mut chunked = Vec::new();
 
     for doc in documents {
@@ -380,15 +380,33 @@ mod tests {
 
     #[tokio::test]
     async fn exports_every_shared_dialect_under_its_canonical_id() {
+        use dialect_coach_shared::Language;
+
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("example.txt");
         let output = directory.path().join("output.jsonl");
-        fs::write(&input, "Example corpus input").unwrap();
 
-        for language in dialect_coach_shared::Language::all() {
+        for language in Language::all() {
             for dialect in Dialect::all_dialects_for_language(language) {
+                let (sentences, separator) = match (language, dialect) {
+                    (_, Dialect::PersianTajik) => (["Хуб шуд.", "Кай меравем?"], " "),
+                    (_, Dialect::MandarinTaiwanese) => (["我們到了。", "你在哪裡？"], ""),
+                    (Language::Arabic, _) => (["وصلنا.", "وين أنت؟"], " "),
+                    (Language::Persian, _) => (["رسیدیم.", "کجایی؟"], " "),
+                    (Language::Mandarin, _) => (["我们到了。", "你在哪里？"], ""),
+                    (Language::Japanese, _) => (["着きました。", "どこですか？"], ""),
+                    _ => (["We arrived.", "Where are you?"], " "),
+                };
+                fs::write(&input, sentences.join(separator)).unwrap();
+
                 let config = ProcessorConfig {
                     dialect,
+                    chunk_size: sentences
+                        .iter()
+                        .map(|text| text.chars().count())
+                        .max()
+                        .unwrap(),
+                    overlap: 0,
                     ..config(input.to_str().unwrap(), output.to_str().unwrap())
                 };
                 process_with(
@@ -400,9 +418,16 @@ mod tests {
                 .await
                 .unwrap();
 
-                let record: serde_json::Value =
-                    serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
-                assert_eq!(record["doc"]["dialect"], dialect.id());
+                let jsonl = fs::read_to_string(&output).unwrap();
+                let records: Vec<serde_json::Value> = jsonl
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert_eq!(records.len(), sentences.len(), "{}", dialect.id());
+                for (record, sentence) in records.iter().zip(sentences) {
+                    assert_eq!(record["doc"]["dialect"], dialect.id());
+                    assert_eq!(record["doc"]["content"], sentence);
+                }
             }
         }
     }
@@ -428,6 +453,19 @@ mod tests {
             .to_string()
             .contains("inspect input"));
         fs::write(&input, "").unwrap();
+        config.chunk_size = 0;
+        assert!(run(config)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Chunk size"));
+        config.chunk_size = config.overlap;
+        assert!(run(config)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Overlap"));
+        config.chunk_size = config.overlap + 1;
         run(config).await.unwrap();
         fs::write(&input, "Text").unwrap();
         config.max_chunks = Some(0);
@@ -489,7 +527,7 @@ mod tests {
         let output = dir.path().join("output.jsonl");
         fs::write(
             &input,
-            "First\nTag failure\nFiltered\nContent failure\nContext failure\nKeyword failure\nEmpty embedding\nLast"
+            "First\nTag failure\nFiltered\nContent failure\nContext failure\nKeyword failure\nEmpty embedding\n繁體中文沒有轉寫。Тоҷикӣ"
         )
         .unwrap();
 
@@ -518,7 +556,7 @@ mod tests {
             .collect();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].doc.content, "First");
-        assert_eq!(records[1].doc.content, "Last");
+        assert_eq!(records[1].doc.content, "繁體中文沒有轉寫。Тоҷикӣ");
         for record in records {
             assert_eq!(record.doc.embedding, vec![0.25]);
             assert_eq!(record.context_emb, Some(vec![0.25]));

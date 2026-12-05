@@ -1,8 +1,10 @@
 use corpus_processor::llm::{load_corpus_channel, EnrichedData, LlmClient};
+use corpus_processor::processor::{process_corpus, ProcessorConfig};
 use dialect_coach_shared::config::{ProviderDriver, ResolvedChannel};
 use dialect_coach_shared::{Dialect, Language};
 use serde_json::{json, Value};
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::NamedTempFile;
@@ -531,6 +533,42 @@ async fn all_providers_send_the_same_extraction_task_and_parse_submissions() {
             );
             only_request(&server).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn tagged_chunks_keep_complete_words_and_sentences() {
+    let server = MockServer::start().await;
+    let channel = channel("ollama", &server.uri(), None);
+    mock_reply(&server, "/api/chat", ollama_reply(enrichment())).await;
+
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input.txt");
+    std::fs::write(&input, "One. Two! Three?\nGood. Are you set?").unwrap();
+    let output = directory.path().join("output");
+    process_corpus(
+        ProcessorConfig {
+            input_path: input.to_str().unwrap(),
+            output_path: output.to_str().unwrap(),
+            dialect: Dialect::EnglishGeneralAmerican,
+            chunk_size: 12,
+            overlap: 3,
+            max_chunks: None,
+            dry_run: true,
+            concurrency: NonZeroUsize::MIN,
+        },
+        &channel,
+    )
+    .await
+    .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let expected = ["One. Two!", "Three?", "Good.", "Are you set?"];
+    assert_eq!(requests.len(), expected.len());
+    for (request, chunk) in requests.iter().zip(expected) {
+        let body: Value = request.body_json().unwrap();
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.ends_with(&format!("Input Text: \"{chunk}\"\n")));
     }
 }
 

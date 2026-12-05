@@ -26,6 +26,7 @@ dotenvy = "0.15"
 
 # Embeddings
 fastembed = "4.2"
+bzip2 = "0.4"
 
 # Vector store
 qdrant-client = "1.13"

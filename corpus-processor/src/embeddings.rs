@@ -1,5 +1,9 @@
 use anyhow::{Context, Result};
-use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
+use fastembed::TextEmbedding;
+use std::path::Path;
+
+#[path = "../../backend/src/embedding_service/model.rs"]
+mod model;
 
 /// Wrapper for Fastembed embedding model
 pub struct EmbeddingService {
@@ -9,12 +13,9 @@ pub struct EmbeddingService {
 impl EmbeddingService {
     /// Initialize the embedding service with a multilingual model
     pub fn new() -> Result<Self> {
-        println!("Loading multilingual embedding model...");
-
-        let model = TextEmbedding::try_new(
-            InitOptions::new(EmbeddingModel::MultilingualE5Base).with_show_download_progress(true),
-        )
-        .context("Failed to initialize embedding model")?;
+        println!("Loading bundled multilingual embedding model...");
+        let vendor_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../backend/vendor"));
+        let model = model::load(vendor_dir)?;
 
         println!("Embedding model loaded successfully");
 
@@ -44,7 +45,9 @@ mod tests {
 
         assert_eq!(embeddings.len(), 2);
         for embedding in embeddings {
-            assert_eq!(embedding.len(), 768); // MultilingualE5Base dimension
+            assert_eq!(embedding.len(), 768);
+            assert!(embedding.iter().all(|value| value.is_finite()));
+            assert!(embedding.iter().any(|&value| value != 0.0));
         }
     }
 }
