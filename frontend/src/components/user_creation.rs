@@ -515,11 +515,20 @@ mod tests {
         assert!(!stable.contains(&Language::Japanese));
         assert!(!stable.contains(&Language::Persian));
         assert!(!stable.contains(&Language::Mandarin));
+        assert!(!stable.contains(&Language::Zulu));
+        assert!(!stable.contains(&Language::Xhosa));
         assert_eq!(visible_languages(true), Language::all());
     }
 
     #[test]
     fn visible_dialects_follow_language_and_experimental_toggle() {
+        for (language, dialect) in [
+            (Language::Zulu, Dialect::ZuluStandard),
+            (Language::Xhosa, Dialect::XhosaStandard),
+        ] {
+            assert!(visible_dialects(Some(language), false).is_empty());
+            assert_eq!(visible_dialects(Some(language), true), vec![dialect]);
+        }
         assert!(visible_dialects(None, true).is_empty());
         assert!(visible_dialects(Some(Language::Persian), false).is_empty());
         assert_eq!(

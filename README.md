@@ -33,6 +33,38 @@ docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d
 
 The frontend opens at [http://localhost:8080](http://localhost:8080). The Ollama container defaults to a 22 GiB memory limit, an 8,192-token context, and a 1 GiB llama.cpp prompt cache. The local OCR channel gives vision requests up to 300 seconds to finish, including model startup. Set `request_timeout_seconds` on a channel to tune its deadline for the runtime and hardware. The backend reads the existing PostgreSQL, Qdrant, and authentication settings.
 
+## Processing corpora with Qwen on Apple Silicon
+
+Use `config.corpus.ollama.yaml` with native Ollama to run Qwen on Metal. The Linux Ollama container in Colima uses the CPU on this host.
+
+This host has Ollama 0.40.17 installed at `~/.local/share/dialect-coach/ollama-0.40.17/` and the unchanged `qwen3.8:27b-q4_K_M` weights in `~/.ollama/models/`. Stop Colima during the corpus batch to release its memory, then start the native server in a separate terminal:
+
+```sh
+colima stop default
+env -u LLAMA_ARG_LOAD_MODE -u LLAMA_ARG_REPACK -u OLLAMA_LLM_LIBRARY \
+  OLLAMA_HOST=127.0.0.1:11435 OLLAMA_MODELS="$HOME/.ollama/models" OLLAMA_NO_CLOUD=1 \
+  OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_FLASH_ATTENTION=1 \
+  OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 LLAMA_ARG_CACHE_RAM=1024 \
+  "$HOME/.local/share/dialect-coach/ollama-0.40.17/ollama" serve
+```
+
+From the repository root, substitute your input path and language/dialect:
+
+```sh
+cargo run --manifest-path corpus-processor/Cargo.toml -- process \
+  --config config.corpus.ollama.yaml --language japanese --dialect japanese_tokyo \
+  --input /path/to/corpus.txt --output processed
+```
+
+After the batch, stop the native server with Ctrl-C, then restore this host's Colima and Ollama container:
+
+```sh
+colima start default --activate=false --save-config=false
+docker --context colima start dialect-coach-ollama-1
+```
+
+The confirmed single-chunk sample took 52.28 seconds for extraction, including Qwen loading, versus 144.77 seconds for the corrected CPU run (205.56 seconds in the original run). The full command took 96.73 seconds including an 18.56-second build and embedding initialization; it exported one record with three 768-dimensional vectors. This is one measured sample, not a batch throughput measurement.
+
 ## Coding Style & Naming Conventions
 - Run `cargo fmt` and `cargo clippy --all-targets --all-features` before committing; CI expects Rust 2024 defaults and zero warnings.
 - Files and modules use snake_case (e.g., `agent_service.rs`), public types PascalCase (`TeachingMode`), and constants SCREAMING_SNAKE_CASE.

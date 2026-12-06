@@ -110,6 +110,10 @@ pub enum Dialect {
     MandarinTaiwanese,
     #[serde(rename = "mandarin_beijing")]
     MandarinBeijing,
+    #[serde(rename = "zulu_standard")]
+    ZuluStandard,
+    #[serde(rename = "xhosa_standard")]
+    XhosaStandard,
 }
 
 type DialectEntry = (Dialect, &'static str, &'static str);
@@ -298,6 +302,15 @@ const MANDARIN_DIALECTS: [DialectEntry; 3] = [
     ),
 ];
 
+const ZULU_DIALECTS: [DialectEntry; 1] =
+    [(Dialect::ZuluStandard, "zulu_standard", "Standard isiZulu")];
+
+const XHOSA_DIALECTS: [DialectEntry; 1] = [(
+    Dialect::XhosaStandard,
+    "xhosa_standard",
+    "Standard isiXhosa",
+)];
+
 fn dialect_entries(language: Language) -> &'static [DialectEntry] {
     match language {
         Language::Spanish => &SPANISH_DIALECTS,
@@ -310,6 +323,8 @@ fn dialect_entries(language: Language) -> &'static [DialectEntry] {
         Language::Swahili => &SWAHILI_DIALECTS,
         Language::Persian => &PERSIAN_DIALECTS,
         Language::Mandarin => &MANDARIN_DIALECTS,
+        Language::Zulu => &ZULU_DIALECTS,
+        Language::Xhosa => &XHOSA_DIALECTS,
     }
 }
 
@@ -836,7 +851,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 12] = [
+    const NEW_DIALECTS: [Dialect; 14] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
@@ -849,6 +864,8 @@ mod tests {
         Dialect::MandarinPutonghua,
         Dialect::MandarinTaiwanese,
         Dialect::MandarinBeijing,
+        Dialect::ZuluStandard,
+        Dialect::XhosaStandard,
     ];
 
     #[test]
@@ -880,7 +897,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECT_FACTS: [(Language, &str, &str); 12] = [
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 14] = [
         (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
         (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
         (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
@@ -905,6 +922,8 @@ mod tests {
             "Taiwanese Mandarin",
         ),
         (Language::Mandarin, "mandarin_beijing", "Beijing Mandarin"),
+        (Language::Zulu, "zulu_standard", "Standard isiZulu"),
+        (Language::Xhosa, "xhosa_standard", "Standard isiXhosa"),
     ];
 
     #[test]

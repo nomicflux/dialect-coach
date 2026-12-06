@@ -472,6 +472,18 @@ mod tests {
     }
 
     #[test]
+    fn zulu_and_xhosa_use_ordinary_text_without_script_options() {
+        for dialect in [Dialect::ZuluStandard, Dialect::XhosaStandard] {
+            let options = LanguageOptions::default().with_dialect_defaults(dialect);
+            assert_eq!(options.for_dialect(dialect), None);
+            assert!(!needs_pronunciation_text(
+                dialect,
+                &options.for_dialect(dialect)
+            ));
+        }
+    }
+
+    #[test]
     fn test_needs_pronunciation_spanish_castilian_no_guide() {
         assert!(!needs_pronunciation_text(Dialect::SpanishCastilian, &None));
     }

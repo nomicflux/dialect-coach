@@ -22,8 +22,9 @@ pub enum UserStateVersion {
     V7TurkishMalaySwahili,
     V8Persian,
     V9SaveRevision,
-    #[default]
     V10Mandarin,
+    #[default]
+    V11ZuluXhosa,
 }
 
 pub type UserStateV1 = UserState;
@@ -36,7 +37,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V10Mandarin;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V11ZuluXhosa;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -128,6 +129,12 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         to: UserStateVersion::V10Mandarin,
         forward: v9_to_v10_forward,
         backward: v9_to_v10_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V10Mandarin,
+        to: UserStateVersion::V11ZuluXhosa,
+        forward: v10_to_v11_forward,
+        backward: v10_to_v11_backward,
     },
 ];
 
@@ -643,6 +650,14 @@ fn v9_to_v10_backward(data: serde_json::Value) -> serde_json::Value {
     data
 }
 
+fn v10_to_v11_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v10_to_v11_backward(data: serde_json::Value) -> serde_json::Value {
+    delete_language_data(data, &[Language::Zulu, Language::Xhosa])
+}
+
 fn strip_language_option_field(data: &mut serde_json::Value, field: &str) {
     let branches = data.get_mut("branches").and_then(|v| v.as_array_mut());
     for branch in branches.into_iter().flatten() {
@@ -801,7 +816,7 @@ mod tests {
 
     #[test]
     fn test_user_state_version_default() {
-        assert_eq!(UserStateVersion::default(), UserStateVersion::V10Mandarin);
+        assert_eq!(UserStateVersion::default(), UserStateVersion::V11ZuluXhosa);
     }
 
     #[test]
@@ -834,7 +849,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V10Mandarin);
+        assert_eq!(versioned.version, UserStateVersion::V11ZuluXhosa);
         assert_eq!(versioned.data, data);
     }
 
@@ -2222,7 +2237,7 @@ mod language_deletion_tests {
 
     #[test]
     fn test_v9_is_registered_before_v10() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 3];
         assert_eq!(last.from, UserStateVersion::V8Persian);
         assert_eq!(last.to, UserStateVersion::V9SaveRevision);
         let data = json!({"x": 1});
@@ -2250,18 +2265,60 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn v10_is_registered_last_and_current() {
+    fn v11_is_registered_last_and_current() {
         let last = USER_STATE_MIGRATIONS.last().unwrap();
         assert_eq!(
             (last.from, last.to),
             (
-                UserStateVersion::V9SaveRevision,
-                UserStateVersion::V10Mandarin
+                UserStateVersion::V10Mandarin,
+                UserStateVersion::V11ZuluXhosa
             )
         );
         assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
         let data = serde_json::json!({"x": 1});
         assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn v11_forward_preserves_existing_state_and_save_guards() {
+        let state = revised_state();
+        let data = serde_json::to_value(&state).unwrap();
+        assert_eq!(v10_to_v11_forward(data.clone()), data);
+        assert_eq!(
+            migrate_user_state_to_current(UserStateVersion::V10Mandarin, data).unwrap(),
+            state
+        );
+    }
+
+    #[test]
+    fn v11_backward_removes_both_languages_and_keeps_existing_data() {
+        let mut state = state_with(
+            vec![
+                branch(SPANISH),
+                branch(Dialect::ZuluStandard),
+                branch(Dialect::XhosaStandard),
+            ],
+            2,
+            Language::Xhosa,
+        );
+        fill_both_languages(&mut state, Language::Zulu, Dialect::ZuluStandard);
+        Arc::make_mut(&mut state.conversation_history)
+            .push(message(Language::Xhosa, Dialect::XhosaStandard));
+        Arc::make_mut(&mut state.learning_items).push(item(Dialect::XhosaStandard));
+        Arc::make_mut(&mut state.learning_goals).push(goal(Dialect::XhosaStandard));
+        Arc::make_mut(&mut state.language_plans)
+            .push(plan(Dialect::XhosaStandard, &[Dialect::XhosaStandard]));
+        let spanish_branch = state.branches[0].clone();
+        let data = v10_to_v11_backward(serde_json::to_value(&state).unwrap());
+        let loaded: UserState = serde_json::from_value(data).unwrap();
+        assert_without(&loaded, &[Language::Zulu, Language::Xhosa]);
+        assert_eq!(loaded.branches.as_ref(), &vec![spanish_branch.clone()]);
+        assert_eq!(loaded.active_branch_id, spanish_branch.id);
+        assert_eq!(loaded.selected_language, Language::Spanish);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
     }
 
     #[test]

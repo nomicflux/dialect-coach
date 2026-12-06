@@ -647,7 +647,7 @@ fn invalidate_message_activities(next: &mut UserState, id: uuid::Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialect_coach_shared::models::{LearningItemScore, MistakeCategory};
+    use dialect_coach_shared::models::{Formality, LearningItemScore, MistakeCategory};
     use dialect_coach_shared::{LanguagePlan, Mistake, PlanContent, PlanStep, StepType};
     use std::sync::Arc;
     use uuid::Uuid;
@@ -700,6 +700,30 @@ mod tests {
             preferred_dialect_for_language(&state, Language::Persian),
             Some(Dialect::PersianTehrani)
         );
+    }
+
+    #[test]
+    fn zulu_xhosa_switching_and_reload_preserve_separate_branches() {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.show_experimental_dialects = true;
+        change_language(&mut state, Language::Zulu);
+        let zulu_branch = state.active_branch_id;
+        assert_eq!(state.current_dialect(), Dialect::ZuluStandard);
+        reduce_settings(&mut state, ChangeFormality(Formality::Formal));
+        change_language(&mut state, Language::Xhosa);
+        let xhosa_branch = state.active_branch_id;
+        assert_ne!(zulu_branch, xhosa_branch);
+        assert_eq!(state.current_dialect(), Dialect::XhosaStandard);
+        reduce_settings(&mut state, ChangeFormality(Formality::Slang));
+        let mut loaded: UserState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(loaded, state);
+        change_language(&mut loaded, Language::Zulu);
+        assert_eq!(loaded.active_branch_id, zulu_branch);
+        assert_eq!(loaded.active_branch_settings().formality, Formality::Formal);
+        change_language(&mut loaded, Language::Xhosa);
+        assert_eq!(loaded.active_branch_id, xhosa_branch);
+        assert_eq!(loaded.active_branch_settings().formality, Formality::Slang);
     }
 
     #[test]

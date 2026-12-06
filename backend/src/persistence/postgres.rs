@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn test_version_label_is_the_current_version_name() {
-        assert_eq!(version_label().unwrap(), "V10Mandarin");
+        assert_eq!(version_label().unwrap(), "V11ZuluXhosa");
     }
 
     #[test]

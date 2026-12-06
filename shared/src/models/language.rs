@@ -16,6 +16,8 @@ pub enum Language {
     Swahili,
     Persian,
     Mandarin,
+    Zulu,
+    Xhosa,
 }
 
 impl Language {
@@ -32,6 +34,8 @@ impl Language {
             Language::Swahili,
             Language::Persian,
             Language::Mandarin,
+            Language::Zulu,
+            Language::Xhosa,
         ]
     }
 
@@ -48,6 +52,8 @@ impl Language {
             Language::Swahili => "sw",
             Language::Persian => "fa",
             Language::Mandarin => "zh",
+            Language::Zulu => "zu",
+            Language::Xhosa => "xh",
         }
     }
 
@@ -64,6 +70,8 @@ impl Language {
             Language::Swahili => "Kiswahili",
             Language::Persian => "Persian",
             Language::Mandarin => "Mandarin Chinese",
+            Language::Zulu => "isiZulu",
+            Language::Xhosa => "isiXhosa",
         }
     }
 
@@ -95,12 +103,14 @@ mod tests {
         assert_eq!(Language::Swahili.code(), "sw");
         assert_eq!(Language::Persian.code(), "fa");
         assert_eq!(Language::Mandarin.code(), "zh");
+        assert_eq!(Language::Zulu.code(), "zu");
+        assert_eq!(Language::Xhosa.code(), "xh");
     }
 
     #[test]
     fn test_all_languages() {
         let languages = Language::all();
-        assert_eq!(languages.len(), 10);
+        assert_eq!(languages.len(), 12);
         assert!(languages.contains(&Language::Spanish));
         assert!(languages.contains(&Language::Arabic));
         assert!(languages.contains(&Language::French));
@@ -111,6 +121,8 @@ mod tests {
         assert!(languages.contains(&Language::Swahili));
         assert!(languages.contains(&Language::Persian));
         assert!(languages.contains(&Language::Mandarin));
+        assert!(languages.contains(&Language::Zulu));
+        assert!(languages.contains(&Language::Xhosa));
     }
 
     #[test]
@@ -120,6 +132,8 @@ mod tests {
         assert_eq!(Language::Swahili.name(), "Kiswahili");
         assert_eq!(Language::Persian.name(), "Persian");
         assert_eq!(Language::Mandarin.name(), "Mandarin Chinese");
+        assert_eq!(Language::Zulu.name(), "isiZulu");
+        assert_eq!(Language::Xhosa.name(), "isiXhosa");
     }
 
     #[test]
