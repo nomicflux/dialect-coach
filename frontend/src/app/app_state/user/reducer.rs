@@ -364,6 +364,7 @@ pub(crate) fn reduce_settings(next: &mut UserState, action: SettingsAction) {
         SetPersianScript(s) => update_language_options(next, |o| o.persian_script = s),
         SetMandarinScript(s) => update_language_options(next, |o| o.mandarin_script = s),
         SetChineseCharacters(c) => update_language_options(next, |o| o.chinese_characters = c),
+        SetThaiScript(s) => update_language_options(next, |o| o.thai_script = s),
     }
 }
 
@@ -686,6 +687,39 @@ mod tests {
         );
         let previous = &state.branches[0].settings.language_options;
         assert_eq!(previous.chinese_characters, ChineseCharacters::Simplified);
+    }
+
+    #[test]
+    fn thai_script_action_updates_only_active_branch() {
+        use SettingsAction::*;
+        use dialect_coach_shared::models::ThaiScript;
+        let mut state = UserState::new(Uuid::new_v4());
+        reduce_settings(&mut state, ChangeLanguage(Language::Thai));
+        reduce_settings(&mut state, SetThaiScript(ThaiScript::Rtgs));
+        let options = &state.active_branch_settings().language_options;
+        assert_eq!(options.thai_script, ThaiScript::Rtgs);
+        let previous = &state.branches[0].settings.language_options;
+        assert_eq!(previous.thai_script, ThaiScript::Thai);
+    }
+
+    #[test]
+    fn thai_switching_and_reload_preserve_separate_branches() {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.show_experimental_dialects = true;
+        let spanish_branch = state.active_branch_id;
+        change_language(&mut state, Language::Thai);
+        let thai_branch = state.active_branch_id;
+        assert_ne!(spanish_branch, thai_branch);
+        assert_eq!(state.current_dialect(), Dialect::ThaiCentral);
+        reduce_settings(&mut state, ChangeFormality(Formality::Formal));
+        change_language(&mut state, Language::Spanish);
+        assert_eq!(state.active_branch_id, spanish_branch);
+        let mut loaded: UserState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(loaded, state);
+        change_language(&mut loaded, Language::Thai);
+        assert_eq!(loaded.active_branch_id, thai_branch);
+        assert_eq!(loaded.active_branch_settings().formality, Formality::Formal);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::app::app_state::{
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
     ArabicScript, ChineseCharacters, Dialect, Formality, JapaneseScript, Language, LanguageLevel,
-    MandarinScript, PersianScript, TeachingMode, UserGender,
+    MandarinScript, PersianScript, TeachingMode, ThaiScript, UserGender,
 };
 use log::info;
 use std::rc::Rc;
@@ -26,6 +26,7 @@ pub fn language_from_value(value: &str) -> Language {
         "zulu" => Language::Zulu,
         "xhosa" => Language::Xhosa,
         "vietnamese" => Language::Vietnamese,
+        "thai" => Language::Thai,
         _ => Language::Spanish,
     }
 }
@@ -287,6 +288,25 @@ pub fn on_chinese_characters_change(dispatch: Callback<UserDomainAction>) -> Cal
     })
 }
 
+pub fn thai_script_from_value(value: &str) -> ThaiScript {
+    match value {
+        "rtgs" => ThaiScript::Rtgs,
+        "tai_tham" => ThaiScript::TaiTham,
+        _ => ThaiScript::Thai,
+    }
+}
+
+pub fn on_thai_script_change(dispatch: Callback<UserDomainAction>) -> Callback<Event> {
+    Callback::from(move |e: Event| {
+        if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+            let script = thai_script_from_value(&select.value());
+            dispatch.emit(UserDomainAction::Settings(SettingsAction::SetThaiScript(
+                script,
+            )));
+        }
+    })
+}
+
 pub fn on_create_branch(dispatch: Callback<UserDomainAction>) -> Callback<Uuid> {
     Callback::from(move |message_id: Uuid| {
         info!("Creating branch from message: {}", message_id);
@@ -351,6 +371,7 @@ mod tests {
             ("zulu", Language::Zulu),
             ("xhosa", Language::Xhosa),
             ("vietnamese", Language::Vietnamese),
+            ("thai", Language::Thai),
         ] {
             assert_eq!(language_from_value(value), language);
         }
@@ -380,6 +401,17 @@ mod tests {
             ("hanzi", MandarinScript::Hanzi),
         ] {
             assert_eq!(mandarin_script_from_value(value), expected);
+        }
+    }
+
+    #[test]
+    fn thai_values_map_every_select_option() {
+        for (value, expected) in [
+            ("thai", ThaiScript::Thai),
+            ("rtgs", ThaiScript::Rtgs),
+            ("tai_tham", ThaiScript::TaiTham),
+        ] {
+            assert_eq!(thai_script_from_value(value), expected);
         }
     }
 

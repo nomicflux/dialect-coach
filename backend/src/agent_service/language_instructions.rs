@@ -1,5 +1,6 @@
 use dialect_coach_shared::models::{
     ArabicScript, ChineseCharacters, JapaneseScript, LanguageOption, MandarinScript, PersianScript,
+    ThaiScript,
 };
 
 pub fn build_language_instruction(language_option: &Option<LanguageOption>) -> String {
@@ -15,6 +16,7 @@ fn language_instruction(option: LanguageOption) -> String {
         LanguageOption::Persian(script) => persian_instruction(script),
         LanguageOption::TajikCyrillic => TAJIK_INSTRUCTION.to_string(),
         LanguageOption::Mandarin(script, characters) => mandarin_instruction(script, characters),
+        LanguageOption::Thai(script) => thai_instruction(script),
     }
 }
 
@@ -46,6 +48,15 @@ fn persian_instruction(script: PersianScript) -> String {
         PersianScript::Nastaliq => "You must respond using Persian (Perso-Arabic) script in Nasta'liq style.",
         PersianScript::Latin => "You must respond using romanized Persian. Use the appropriate romanization system for the user's dialect.",
         PersianScript::FullyVoweled => "You must respond using fully-voweled Persian script with complete diacritics (zabar, zir, pish, jazm, tashdid) on all letters.",
+    }
+    .to_string()
+}
+
+fn thai_instruction(script: ThaiScript) -> String {
+    match script {
+        ThaiScript::Thai => "You must respond using Thai script.",
+        ThaiScript::Rtgs => "You must respond using Thai romanized in the Royal Thai General System of Transcription (RTGS) only. Do not use Thai script.",
+        ThaiScript::TaiTham => "You must respond using the Tai Tham (Lanna) script. Do not use Thai script.",
     }
     .to_string()
 }
@@ -101,6 +112,27 @@ mod tests {
                 assert_eq!(mandarin_instruction(script, characters), expected);
                 assert_eq!(build_language_instruction(&Some(LanguageOption::Mandarin(script, characters))), expected);
             }
+        }
+    }
+
+    #[test]
+    fn thai_instructions_all_scripts() {
+        for (script, expected) in [
+            (ThaiScript::Thai, "You must respond using Thai script."),
+            (
+                ThaiScript::Rtgs,
+                "You must respond using Thai romanized in the Royal Thai General System of Transcription (RTGS) only. Do not use Thai script.",
+            ),
+            (
+                ThaiScript::TaiTham,
+                "You must respond using the Tai Tham (Lanna) script. Do not use Thai script.",
+            ),
+        ] {
+            assert_eq!(thai_instruction(script), expected);
+            assert_eq!(
+                build_language_instruction(&Some(LanguageOption::Thai(script))),
+                expected
+            );
         }
     }
 

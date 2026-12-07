@@ -120,6 +120,14 @@ pub enum Dialect {
     VietnameseCentral,
     #[serde(rename = "vietnamese_southern")]
     VietnameseSouthern,
+    #[serde(rename = "thai_central")]
+    ThaiCentral,
+    #[serde(rename = "thai_northern")]
+    ThaiNorthern,
+    #[serde(rename = "thai_isan")]
+    ThaiIsan,
+    #[serde(rename = "thai_southern")]
+    ThaiSouthern,
 }
 
 type DialectEntry = (Dialect, &'static str, &'static str);
@@ -335,6 +343,25 @@ const VIETNAMESE_DIALECTS: [DialectEntry; 3] = [
     ),
 ];
 
+const THAI_DIALECTS: [DialectEntry; 4] = [
+    (
+        Dialect::ThaiCentral,
+        "thai_central",
+        "Central Thai (Bangkok)",
+    ),
+    (
+        Dialect::ThaiNorthern,
+        "thai_northern",
+        "Northern Thai (Kham Mueang)",
+    ),
+    (Dialect::ThaiIsan, "thai_isan", "Isan"),
+    (
+        Dialect::ThaiSouthern,
+        "thai_southern",
+        "Southern Thai (Pak Tai)",
+    ),
+];
+
 fn dialect_entries(language: Language) -> &'static [DialectEntry] {
     match language {
         Language::Spanish => &SPANISH_DIALECTS,
@@ -350,6 +377,7 @@ fn dialect_entries(language: Language) -> &'static [DialectEntry] {
         Language::Zulu => &ZULU_DIALECTS,
         Language::Xhosa => &XHOSA_DIALECTS,
         Language::Vietnamese => &VIETNAMESE_DIALECTS,
+        Language::Thai => &THAI_DIALECTS,
     }
 }
 
@@ -876,7 +904,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 17] = [
+    const NEW_DIALECTS: [Dialect; 21] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
@@ -894,6 +922,10 @@ mod tests {
         Dialect::VietnameseNorthern,
         Dialect::VietnameseCentral,
         Dialect::VietnameseSouthern,
+        Dialect::ThaiCentral,
+        Dialect::ThaiNorthern,
+        Dialect::ThaiIsan,
+        Dialect::ThaiSouthern,
     ];
 
     #[test]
@@ -925,7 +957,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECT_FACTS: [(Language, &str, &str); 17] = [
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 21] = [
         (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
         (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
         (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
@@ -967,6 +999,14 @@ mod tests {
             "vietnamese_southern",
             "Southern Vietnamese (Sài Gòn)",
         ),
+        (Language::Thai, "thai_central", "Central Thai (Bangkok)"),
+        (
+            Language::Thai,
+            "thai_northern",
+            "Northern Thai (Kham Mueang)",
+        ),
+        (Language::Thai, "thai_isan", "Isan"),
+        (Language::Thai, "thai_southern", "Southern Thai (Pak Tai)"),
     ];
 
     #[test]
@@ -998,6 +1038,19 @@ mod tests {
                 Dialect::VietnameseNorthern,
                 Dialect::VietnameseCentral,
                 Dialect::VietnameseSouthern
+            ]
+        );
+    }
+
+    #[test]
+    fn test_all_thai_dialects() {
+        assert_eq!(
+            Dialect::all_dialects_for_language(Language::Thai),
+            vec![
+                Dialect::ThaiCentral,
+                Dialect::ThaiNorthern,
+                Dialect::ThaiIsan,
+                Dialect::ThaiSouthern
             ]
         );
     }

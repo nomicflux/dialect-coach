@@ -116,6 +116,35 @@ impl fmt::Display for ChineseCharacters {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThaiScript {
+    #[default]
+    Thai,
+    Rtgs,
+    TaiTham,
+}
+
+impl ThaiScript {
+    pub const ALL: [ThaiScript; 3] = [Self::Thai, Self::Rtgs, Self::TaiTham];
+
+    /// Tai Tham is a choice for Northern Thai only.
+    pub fn is_offered_for(self, dialect: Dialect) -> bool {
+        self != Self::TaiTham || dialect == Dialect::ThaiNorthern
+    }
+}
+
+impl fmt::Display for ThaiScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Thai => "Thai script",
+            Self::Rtgs => "Romanized (RTGS)",
+            Self::TaiTham => "Tai Tham (Lanna)",
+        };
+        write!(f, "{}", label)
+    }
+}
+
 /// Language-specific options enum for type-safe handling
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LanguageOption {
@@ -124,6 +153,7 @@ pub enum LanguageOption {
     Persian(PersianScript),
     TajikCyrillic,
     Mandarin(MandarinScript, ChineseCharacters),
+    Thai(ThaiScript),
 }
 
 /// Options container for all language-specific settings
@@ -137,6 +167,8 @@ pub struct LanguageOptions {
     pub mandarin_script: MandarinScript,
     #[serde(default)]
     pub chinese_characters: ChineseCharacters,
+    #[serde(default)]
+    pub thai_script: ThaiScript,
 }
 
 impl LanguageOptions {
@@ -151,7 +183,17 @@ impl LanguageOptions {
                 self.mandarin_script,
                 self.chinese_characters,
             )),
+            (_, Language::Thai) => Some(LanguageOption::Thai(self.thai_script_for(dialect))),
             _ => None,
+        }
+    }
+
+    /// A stored script the dialect does not offer falls back to Thai script.
+    fn thai_script_for(&self, dialect: Dialect) -> ThaiScript {
+        if self.thai_script.is_offered_for(dialect) {
+            self.thai_script
+        } else {
+            ThaiScript::Thai
         }
     }
 
@@ -189,6 +231,7 @@ fn option_needs_pronunciation(option: LanguageOption) -> bool {
         LanguageOption::Persian(script) => persian_needs_pronunciation(script),
         LanguageOption::TajikCyrillic => true,
         LanguageOption::Mandarin(script, _) => matches!(script, MandarinScript::Hanzi),
+        LanguageOption::Thai(_) => false,
     }
 }
 
@@ -486,6 +529,50 @@ mod tests {
                 dialect,
                 &options.for_dialect(dialect)
             ));
+        }
+    }
+
+    #[test]
+    fn thai_script_default_saved_names_and_labels() {
+        assert_eq!(ThaiScript::default(), ThaiScript::Thai);
+        assert_eq!(LanguageOptions::default().thai_script, ThaiScript::Thai);
+        for (script, name, label) in [
+            (ThaiScript::Thai, "thai", "Thai script"),
+            (ThaiScript::Rtgs, "rtgs", "Romanized (RTGS)"),
+            (ThaiScript::TaiTham, "tai_tham", "Tai Tham (Lanna)"),
+        ] {
+            assert_eq!(serde_json::to_value(script).unwrap(), name);
+            assert_eq!(script.to_string(), label);
+        }
+    }
+
+    #[test]
+    fn thai_scripts_offered_per_dialect() {
+        for dialect in Dialect::all_dialects_for_language(Language::Thai) {
+            for script in ThaiScript::ALL {
+                let expected = script != ThaiScript::TaiTham || dialect == Dialect::ThaiNorthern;
+                assert_eq!(script.is_offered_for(dialect), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn thai_tai_tham_applies_to_northern_thai_only() {
+        for stored in ThaiScript::ALL {
+            let options = LanguageOptions {
+                thai_script: stored,
+                ..Default::default()
+            };
+            for dialect in Dialect::all_dialects_for_language(Language::Thai) {
+                let expected = match (stored, dialect) {
+                    (ThaiScript::TaiTham, Dialect::ThaiNorthern) => ThaiScript::TaiTham,
+                    (ThaiScript::TaiTham, _) => ThaiScript::Thai,
+                    (script, _) => script,
+                };
+                let option = options.for_dialect(dialect);
+                assert_eq!(option, Some(LanguageOption::Thai(expected)));
+                assert!(!needs_pronunciation_text(dialect, &option));
+            }
         }
     }
 

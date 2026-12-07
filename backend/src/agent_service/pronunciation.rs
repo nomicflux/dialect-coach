@@ -106,7 +106,7 @@ fn pronunciation_instructions(
         Some(LanguageOption::TajikCyrillic) => {
             build_respelling_pronunciation_system(dialect.name())
         }
-        None => build_pronunciation_system_for_language(dialect),
+        Some(LanguageOption::Thai(_)) | None => build_pronunciation_system_for_language(dialect),
     }
 }
 

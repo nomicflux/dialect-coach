@@ -680,6 +680,11 @@
   font-family: 'Noto Nastaliq Urdu', serif;
 }
 
+/* Tai Tham (Lanna) font */
+.tai-tham {
+  font-family: 'Noto Sans Tai Tham', sans-serif;
+}
+
 /* Japanese ruby text support */
 ruby {
   ruby-position: over;

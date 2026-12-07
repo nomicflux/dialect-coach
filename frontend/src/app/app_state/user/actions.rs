@@ -1,6 +1,6 @@
 use dialect_coach_shared::models::{
     ArabicScript, ChineseCharacters, Dialect, Formality, JapaneseScript, Language, LanguageLevel,
-    LanguagePlan, MandarinScript, Message, PersianScript, TeachingMode, UserGender,
+    LanguagePlan, MandarinScript, Message, PersianScript, TeachingMode, ThaiScript, UserGender,
 };
 use dialect_coach_shared::{
     AgentAnalysis, Explained, Exploratory, LearningItem, Mistake, Translated, UsageStats, UserState,
@@ -108,6 +108,7 @@ pub enum SettingsAction {
     SetPersianScript(PersianScript),
     SetMandarinScript(MandarinScript),
     SetChineseCharacters(ChineseCharacters),
+    SetThaiScript(ThaiScript),
     ToggleTTS,
     ToggleExperimentalDialects,
     CycleDialect,

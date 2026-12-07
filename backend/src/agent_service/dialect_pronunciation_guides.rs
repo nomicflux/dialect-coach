@@ -157,7 +157,7 @@ pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
         Language::Swahili => swahili_guide(dialect),
         Language::Persian => persian_guide(dialect),
         Language::Mandarin => "",
-        Language::Zulu | Language::Xhosa | Language::Vietnamese => "",
+        Language::Zulu | Language::Xhosa | Language::Vietnamese | Language::Thai => "",
     }
 }
 

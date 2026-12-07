@@ -518,6 +518,7 @@ mod tests {
         assert!(!stable.contains(&Language::Zulu));
         assert!(!stable.contains(&Language::Xhosa));
         assert!(!stable.contains(&Language::Vietnamese));
+        assert!(!stable.contains(&Language::Thai));
         assert_eq!(visible_languages(true), Language::all());
     }
 
@@ -537,6 +538,16 @@ mod tests {
                 Dialect::VietnameseNorthern,
                 Dialect::VietnameseCentral,
                 Dialect::VietnameseSouthern
+            ]
+        );
+        assert!(visible_dialects(Some(Language::Thai), false).is_empty());
+        assert_eq!(
+            visible_dialects(Some(Language::Thai), true),
+            vec![
+                Dialect::ThaiCentral,
+                Dialect::ThaiNorthern,
+                Dialect::ThaiIsan,
+                Dialect::ThaiSouthern
             ]
         );
         assert!(visible_dialects(None, true).is_empty());

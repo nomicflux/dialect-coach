@@ -4,12 +4,12 @@ use crate::app::user_state_callbacks::{
     on_arabic_script_change, on_chinese_characters_change, on_dialect_change, on_formality_change,
     on_japanese_script_change, on_language_change, on_language_level_change,
     on_mandarin_script_change, on_persian_script_change, on_teaching_mode_change,
-    on_user_gender_change,
+    on_thai_script_change, on_user_gender_change,
 };
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
-    ArabicScript, ChineseCharacters, Formality, JapaneseScript, Language, LanguageLevel,
-    LanguageOption, MandarinScript, PersianScript, TeachingMode, UserGender,
+    ArabicScript, ChineseCharacters, Dialect, Formality, JapaneseScript, Language, LanguageLevel,
+    LanguageOption, MandarinScript, PersianScript, TeachingMode, ThaiScript, UserGender,
 };
 use std::rc::Rc;
 use yew::prelude::*;
@@ -74,6 +74,7 @@ fn render_language_field(user: &UserState, dispatch: Callback<UserDomainAction>)
                 <option value="zulu" selected={user.selected_language == Language::Zulu}>{"isiZulu"}</option>
                 <option value="xhosa" selected={user.selected_language == Language::Xhosa}>{"isiXhosa"}</option>
                 <option value="vietnamese" selected={user.selected_language == Language::Vietnamese}>{"Vietnamese"}</option>
+                <option value="thai" selected={user.selected_language == Language::Thai}>{"Thai"}</option>
             </select>
         </div>
     }
@@ -290,6 +291,39 @@ fn render_chinese_characters(user: &UserState, dispatch: Callback<UserDomainActi
     }
 }
 
+fn thai_script_value(script: ThaiScript) -> &'static str {
+    match script {
+        ThaiScript::Thai => "thai",
+        ThaiScript::Rtgs => "rtgs",
+        ThaiScript::TaiTham => "tai_tham",
+    }
+}
+
+fn thai_script_choices(dialect: Dialect) -> Vec<ThaiScript> {
+    ThaiScript::ALL
+        .into_iter()
+        .filter(|script| script.is_offered_for(dialect))
+        .collect()
+}
+
+fn render_thai_script(
+    dialect: Dialect,
+    effective: ThaiScript,
+    dispatch: Callback<UserDomainAction>,
+) -> Html {
+    let choices = thai_script_choices(dialect);
+    html! {
+        <div class="panel-field">
+            <label for="thai-script-select">{"Script:"}</label>
+            <select id="thai-script-select" onchange={on_thai_script_change(dispatch)}>
+                {for choices.into_iter().map(|script| html! {
+                    <option value={thai_script_value(script)} selected={script == effective}>{script.to_string()}</option>
+                })}
+            </select>
+        </div>
+    }
+}
+
 fn render_display_options(props: &SettingsProps) -> Html {
     let dispatch = props.dispatch.clone();
     let field = match props.user.current_language_option() {
@@ -298,6 +332,9 @@ fn render_display_options(props: &SettingsProps) -> Html {
         Some(LanguageOption::Persian(_)) => render_persian_script(&props.user, dispatch),
         Some(LanguageOption::Mandarin(..)) => {
             html! {<>{render_mandarin_script(&props.user, dispatch.clone())}{render_chinese_characters(&props.user, dispatch)}</>}
+        }
+        Some(LanguageOption::Thai(script)) => {
+            render_thai_script(props.user.current_dialect(), script, dispatch)
         }
         Some(LanguageOption::TajikCyrillic) | None => return html! {},
     };
@@ -351,5 +388,39 @@ mod tests {
             on_log_out: Callback::from(|_| ()),
         };
         assert!(first != second);
+    }
+
+    #[test]
+    fn thai_script_option_values_round_trip() {
+        use crate::app::user_state_callbacks::thai_script_from_value;
+        for script in ThaiScript::ALL {
+            assert_eq!(thai_script_from_value(thai_script_value(script)), script);
+        }
+    }
+
+    #[test]
+    fn thai_script_choices_follow_dialect_and_stored_script() {
+        use dialect_coach_shared::models::LanguageOptions;
+        for stored in [ThaiScript::Thai, ThaiScript::Rtgs, ThaiScript::TaiTham] {
+            let options = LanguageOptions {
+                thai_script: stored,
+                ..Default::default()
+            };
+            for dialect in Dialect::all_dialects_for_language(Language::Thai) {
+                let Some(LanguageOption::Thai(effective)) = options.for_dialect(dialect) else {
+                    panic!("Thai dialects always have a Thai option");
+                };
+                let choices = thai_script_choices(dialect);
+                let northern = dialect == Dialect::ThaiNorthern;
+                assert_eq!(choices.contains(&ThaiScript::TaiTham), northern);
+                assert_eq!(choices.len(), if northern { 3 } else { 2 });
+                assert!(choices.contains(&effective));
+                if !northern && stored == ThaiScript::TaiTham {
+                    assert_eq!(effective, ThaiScript::Thai);
+                } else {
+                    assert_eq!(effective, stored);
+                }
+            }
+        }
     }
 }

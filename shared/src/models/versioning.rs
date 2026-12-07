@@ -24,8 +24,9 @@ pub enum UserStateVersion {
     V9SaveRevision,
     V10Mandarin,
     V11ZuluXhosa,
-    #[default]
     V12Vietnamese,
+    #[default]
+    V13Thai,
 }
 
 pub type UserStateV1 = UserState;
@@ -38,7 +39,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V12Vietnamese;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V13Thai;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -142,6 +143,12 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         to: UserStateVersion::V12Vietnamese,
         forward: v11_to_v12_forward,
         backward: v11_to_v12_backward,
+    },
+    UserStateMigrationStep {
+        from: UserStateVersion::V12Vietnamese,
+        to: UserStateVersion::V13Thai,
+        forward: v12_to_v13_forward,
+        backward: v12_to_v13_backward,
     },
 ];
 
@@ -673,6 +680,16 @@ fn v11_to_v12_backward(data: serde_json::Value) -> serde_json::Value {
     delete_language_data(data, &[Language::Vietnamese])
 }
 
+fn v12_to_v13_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v12_to_v13_backward(data: serde_json::Value) -> serde_json::Value {
+    let mut data = delete_language_data(data, &[Language::Thai]);
+    strip_language_option_field(&mut data, "thai_script");
+    data
+}
+
 fn strip_language_option_field(data: &mut serde_json::Value, field: &str) {
     let branches = data.get_mut("branches").and_then(|v| v.as_array_mut());
     for branch in branches.into_iter().flatten() {
@@ -831,7 +848,7 @@ mod tests {
 
     #[test]
     fn test_user_state_version_default() {
-        assert_eq!(UserStateVersion::default(), UserStateVersion::V12Vietnamese);
+        assert_eq!(UserStateVersion::default(), UserStateVersion::V13Thai);
     }
 
     #[test]
@@ -864,7 +881,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V12Vietnamese);
+        assert_eq!(versioned.version, UserStateVersion::V13Thai);
         assert_eq!(versioned.data, data);
     }
 
@@ -2252,7 +2269,7 @@ mod language_deletion_tests {
 
     #[test]
     fn test_v9_is_registered_before_v10() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 4];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 5];
         assert_eq!(last.from, UserStateVersion::V8Persian);
         assert_eq!(last.to, UserStateVersion::V9SaveRevision);
         let data = json!({"x": 1});
@@ -2280,8 +2297,66 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn v12_is_registered_last_and_current() {
+    fn v13_is_registered_last_and_current() {
         let last = USER_STATE_MIGRATIONS.last().unwrap();
+        assert_eq!(
+            (last.from, last.to),
+            (UserStateVersion::V12Vietnamese, UserStateVersion::V13Thai)
+        );
+        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
+        let data = serde_json::json!({"x": 1});
+        assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn v13_forward_preserves_existing_state_and_save_guards() {
+        let state = revised_state();
+        let data = serde_json::to_value(&state).unwrap();
+        assert_eq!(v12_to_v13_forward(data.clone()), data);
+        assert_eq!(
+            migrate_user_state_to_current(UserStateVersion::V12Vietnamese, data).unwrap(),
+            state
+        );
+    }
+
+    #[test]
+    fn v12_account_loads_with_thai_script_default() {
+        let state = state_with(vec![branch(SPANISH)], 0, Language::Spanish);
+        let mut data = serde_json::to_value(&state).unwrap();
+        strip_language_option_field(&mut data, "thai_script");
+        let loaded = migrate_user_state_to_current(UserStateVersion::V12Vietnamese, data).unwrap();
+        let options = &loaded.branches[0].settings.language_options;
+        assert_eq!(options.thai_script, crate::models::ThaiScript::Thai);
+    }
+
+    #[test]
+    fn v13_backward_removes_thai_and_strips_thai_script() {
+        let spanish = branch(SPANISH);
+        let spanish_id = spanish.id;
+        let mut state = state_with(
+            vec![spanish, branch(Dialect::ThaiNorthern)],
+            1,
+            Language::Thai,
+        );
+        fill_both_languages(&mut state, Language::Thai, Dialect::ThaiNorthern);
+        let data = v12_to_v13_backward(serde_json::to_value(&state).unwrap());
+        for branch in data["branches"].as_array().unwrap() {
+            let options = branch.pointer("/settings/language_options").unwrap();
+            assert!(options.get("thai_script").is_none());
+            assert!(options.get("arabic_script").is_some());
+        }
+        let loaded: UserState = serde_json::from_value(data).unwrap();
+        assert_without(&loaded, &[Language::Thai]);
+        assert_eq!(loaded.active_branch_id, spanish_id);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
+    }
+
+    #[test]
+    fn v12_is_registered_before_v13() {
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
         assert_eq!(
             (last.from, last.to),
             (
@@ -2289,7 +2364,6 @@ mod language_deletion_tests {
                 UserStateVersion::V12Vietnamese
             )
         );
-        assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
         let data = serde_json::json!({"x": 1});
         assert_eq!((last.forward)(data.clone()), data);
     }
@@ -2331,7 +2405,7 @@ mod language_deletion_tests {
 
     #[test]
     fn v11_is_registered_before_v12() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 3];
         assert_eq!(
             (last.from, last.to),
             (

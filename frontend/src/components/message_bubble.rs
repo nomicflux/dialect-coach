@@ -1,7 +1,7 @@
 use super::ruby_text::render_text_with_ruby;
 use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::models::{
-    ArabicScript, ChineseCharacters, Dialect, LanguageOption, Message, PersianScript,
+    ArabicScript, ChineseCharacters, Dialect, LanguageOption, Message, PersianScript, ThaiScript,
 };
 use uuid::Uuid;
 use yew::prelude::*;
@@ -75,6 +75,7 @@ pub(super) fn font_class(lang_option: &Option<LanguageOption>) -> &'static str {
     match lang_option {
         Some(LanguageOption::Arabic(script)) => arabic_font_class(*script),
         Some(LanguageOption::Persian(script)) => persian_font_class(*script),
+        Some(LanguageOption::Thai(ThaiScript::TaiTham)) => "tai-tham",
         _ => "",
     }
 }
@@ -193,6 +194,14 @@ mod tests {
         assert_eq!(class(PersianScript::Nastaliq), "persian-nastaliq");
         assert_eq!(class(PersianScript::Latin), "arabic-latin");
         assert_eq!(class(PersianScript::FullyVoweled), "arabic-naskh");
+    }
+
+    #[test]
+    fn font_class_uses_tai_tham_font_only_for_tai_tham() {
+        let class = |script| font_class(&Some(LanguageOption::Thai(script)));
+        assert_eq!(class(ThaiScript::TaiTham), "tai-tham");
+        assert_eq!(class(ThaiScript::Thai), "");
+        assert_eq!(class(ThaiScript::Rtgs), "");
     }
 
     #[test]
