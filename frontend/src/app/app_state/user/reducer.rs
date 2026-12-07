@@ -727,6 +727,26 @@ mod tests {
     }
 
     #[test]
+    fn vietnamese_switching_and_reload_preserve_separate_branches() {
+        let mut state = UserState::new(Uuid::new_v4());
+        state.show_experimental_dialects = true;
+        let spanish_branch = state.active_branch_id;
+        change_language(&mut state, Language::Vietnamese);
+        let vietnamese_branch = state.active_branch_id;
+        assert_ne!(spanish_branch, vietnamese_branch);
+        assert_eq!(state.current_dialect(), Dialect::VietnameseNorthern);
+        reduce_settings(&mut state, ChangeFormality(Formality::Formal));
+        change_language(&mut state, Language::Spanish);
+        assert_eq!(state.active_branch_id, spanish_branch);
+        let mut loaded: UserState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(loaded, state);
+        change_language(&mut loaded, Language::Vietnamese);
+        assert_eq!(loaded.active_branch_id, vietnamese_branch);
+        assert_eq!(loaded.active_branch_settings().formality, Formality::Formal);
+    }
+
+    #[test]
     fn test_promote_plan_items() {
         let mut state = UserState::new(Uuid::new_v4());
         let dialect = state.active_branch_dialect();

@@ -114,6 +114,12 @@ pub enum Dialect {
     ZuluStandard,
     #[serde(rename = "xhosa_standard")]
     XhosaStandard,
+    #[serde(rename = "vietnamese_northern")]
+    VietnameseNorthern,
+    #[serde(rename = "vietnamese_central")]
+    VietnameseCentral,
+    #[serde(rename = "vietnamese_southern")]
+    VietnameseSouthern,
 }
 
 type DialectEntry = (Dialect, &'static str, &'static str);
@@ -311,6 +317,24 @@ const XHOSA_DIALECTS: [DialectEntry; 1] = [(
     "Standard isiXhosa",
 )];
 
+const VIETNAMESE_DIALECTS: [DialectEntry; 3] = [
+    (
+        Dialect::VietnameseNorthern,
+        "vietnamese_northern",
+        "Northern Vietnamese (Hà Nội)",
+    ),
+    (
+        Dialect::VietnameseCentral,
+        "vietnamese_central",
+        "Central Vietnamese (Huế)",
+    ),
+    (
+        Dialect::VietnameseSouthern,
+        "vietnamese_southern",
+        "Southern Vietnamese (Sài Gòn)",
+    ),
+];
+
 fn dialect_entries(language: Language) -> &'static [DialectEntry] {
     match language {
         Language::Spanish => &SPANISH_DIALECTS,
@@ -325,6 +349,7 @@ fn dialect_entries(language: Language) -> &'static [DialectEntry] {
         Language::Mandarin => &MANDARIN_DIALECTS,
         Language::Zulu => &ZULU_DIALECTS,
         Language::Xhosa => &XHOSA_DIALECTS,
+        Language::Vietnamese => &VIETNAMESE_DIALECTS,
     }
 }
 
@@ -851,7 +876,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 14] = [
+    const NEW_DIALECTS: [Dialect; 17] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
@@ -866,6 +891,9 @@ mod tests {
         Dialect::MandarinBeijing,
         Dialect::ZuluStandard,
         Dialect::XhosaStandard,
+        Dialect::VietnameseNorthern,
+        Dialect::VietnameseCentral,
+        Dialect::VietnameseSouthern,
     ];
 
     #[test]
@@ -897,7 +925,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECT_FACTS: [(Language, &str, &str); 14] = [
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 17] = [
         (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
         (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
         (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
@@ -924,6 +952,21 @@ mod tests {
         (Language::Mandarin, "mandarin_beijing", "Beijing Mandarin"),
         (Language::Zulu, "zulu_standard", "Standard isiZulu"),
         (Language::Xhosa, "xhosa_standard", "Standard isiXhosa"),
+        (
+            Language::Vietnamese,
+            "vietnamese_northern",
+            "Northern Vietnamese (Hà Nội)",
+        ),
+        (
+            Language::Vietnamese,
+            "vietnamese_central",
+            "Central Vietnamese (Huế)",
+        ),
+        (
+            Language::Vietnamese,
+            "vietnamese_southern",
+            "Southern Vietnamese (Sài Gòn)",
+        ),
     ];
 
     #[test]
@@ -943,6 +986,18 @@ mod tests {
                 Dialect::MandarinPutonghua,
                 Dialect::MandarinTaiwanese,
                 Dialect::MandarinBeijing
+            ]
+        );
+    }
+
+    #[test]
+    fn test_all_vietnamese_dialects() {
+        assert_eq!(
+            Dialect::all_dialects_for_language(Language::Vietnamese),
+            vec![
+                Dialect::VietnameseNorthern,
+                Dialect::VietnameseCentral,
+                Dialect::VietnameseSouthern
             ]
         );
     }

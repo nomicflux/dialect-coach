@@ -472,8 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn zulu_and_xhosa_use_ordinary_text_without_script_options() {
-        for dialect in [Dialect::ZuluStandard, Dialect::XhosaStandard] {
+    fn zulu_xhosa_and_vietnamese_use_ordinary_text_without_script_options() {
+        for dialect in [
+            Dialect::ZuluStandard,
+            Dialect::XhosaStandard,
+            Dialect::VietnameseNorthern,
+            Dialect::VietnameseCentral,
+            Dialect::VietnameseSouthern,
+        ] {
             let options = LanguageOptions::default().with_dialect_defaults(dialect);
             assert_eq!(options.for_dialect(dialect), None);
             assert!(!needs_pronunciation_text(
