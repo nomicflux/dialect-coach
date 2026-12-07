@@ -187,6 +187,7 @@ struct Registration {
     dialect: Option<Dialect>,
     level: LanguageLevel,
     gender: UserGender,
+    show_experimental: bool,
 }
 
 impl FormState {
@@ -201,6 +202,7 @@ impl FormState {
             dialect: *self.selected_dialect,
             level: *self.selected_level,
             gender: *self.selected_gender,
+            show_experimental: *self.show_experimental,
         }
     }
 }
@@ -224,6 +226,7 @@ fn initial_settings(registration: &Registration) -> Option<InitialUserSettings> 
         dialect: registration.dialect?,
         level: registration.level,
         gender: registration.gender,
+        show_experimental_dialects: registration.show_experimental,
     })
 }
 
@@ -601,6 +604,7 @@ mod tests {
             dialect: Some(Dialect::PersianTajik),
             level: LanguageLevel::Cefr(CefrLevel::B1),
             gender: UserGender::Female,
+            show_experimental: true,
         }
     }
 
@@ -628,6 +632,7 @@ mod tests {
         assert_eq!(settings.dialect, Dialect::PersianTajik);
         assert_eq!(settings.level, LanguageLevel::Cefr(CefrLevel::B1));
         assert_eq!(settings.gender, UserGender::Female);
+        assert!(settings.show_experimental_dialects);
         let mut incomplete = registration();
         incomplete.dialect = None;
         assert!(initial_settings(&incomplete).is_none());

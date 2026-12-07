@@ -385,12 +385,16 @@ impl UserState {
         user_id: Uuid,
         initial_settings: Option<InitialUserSettings>,
     ) -> Self {
+        let show_experimental_dialects = initial_settings
+            .as_ref()
+            .is_some_and(|s| s.show_experimental_dialects);
         let (language, dialect, gender, level) = Self::initial_choices(initial_settings);
         let branch = Self::first_branch(dialect, level);
         Self {
             user_id,
             selected_language: language,
             user_gender: gender,
+            show_experimental_dialects,
             active_branch_id: branch.id,
             branches: Arc::new(vec![branch]),
             ..Self::default()
@@ -751,11 +755,13 @@ mod tests {
             dialect: Dialect::JapaneseTokyo,
             level: LanguageLevel::Jlpt(JlptLevel::N4),
             gender: UserGender::Female,
+            show_experimental_dialects: true,
         };
         let state = UserState::with_initial_settings(Uuid::new_v4(), Some(settings));
         assert_eq!(state.selected_language, Language::Japanese);
         assert_eq!(state.active_branch_dialect(), Dialect::JapaneseTokyo);
         assert_eq!(state.user_gender, UserGender::Female);
+        assert!(state.show_experimental_dialects);
         // Language level is now stored in branch settings
         assert_eq!(
             state.active_branch_settings().language_level,
@@ -771,6 +777,7 @@ mod tests {
             dialect: Dialect::MandarinTaiwanese,
             level: LanguageLevel::Cefr(CefrLevel::B1),
             gender: UserGender::NonBinary,
+            show_experimental_dialects: false,
         };
         let state = UserState::with_initial_settings(Uuid::new_v4(), Some(settings));
         assert_eq!(state.selected_language, Language::Mandarin);
@@ -1628,6 +1635,7 @@ mod initial_state_tests {
             dialect: Dialect::PersianTajik,
             gender: UserGender::Female,
             level: LanguageLevel::default(),
+            show_experimental_dialects: false,
         };
         let (language, dialect, gender, _) = UserState::initial_choices(Some(settings));
         assert_eq!(

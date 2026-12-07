@@ -13,6 +13,7 @@ pub struct InitialUserSettings {
     pub dialect: Dialect,
     pub level: LanguageLevel,
     pub gender: UserGender,
+    pub show_experimental_dialects: bool,
 }
 
 impl Default for InitialUserSettings {
@@ -22,6 +23,7 @@ impl Default for InitialUserSettings {
             dialect: Dialect::SpanishArgentinian,
             level: LanguageLevel::Cefr(CefrLevel::B1),
             gender: UserGender::NonBinary,
+            show_experimental_dialects: false,
         }
     }
 }
@@ -388,6 +390,7 @@ mod tests {
         assert_eq!(settings.dialect, Dialect::SpanishArgentinian);
         assert_eq!(settings.level, LanguageLevel::Cefr(CefrLevel::B1));
         assert_eq!(settings.gender, UserGender::NonBinary);
+        assert!(!settings.show_experimental_dialects);
     }
 
     fn test_metadata(session_id: Uuid) -> MessageMetadata {
