@@ -43,14 +43,8 @@ pub enum Dialect {
     FrenchQuebecois,
     #[serde(rename = "french_parisian")]
     FrenchParisian,
-    #[serde(rename = "french_swiss")]
-    FrenchSwiss,
-    #[serde(rename = "french_belgian")]
-    FrenchBelgian,
     #[serde(rename = "french_african")]
     FrenchAfrican,
-    #[serde(rename = "french_chti")]
-    FrenchChti,
 
     // English dialects
     #[serde(rename = "english_general_american")]
@@ -187,7 +181,7 @@ const ARABIC_DIALECTS: [DialectEntry; 6] = [
     (Dialect::ArabicMSA, "arabic_msa", "Modern Standard Arabic"),
 ];
 
-const FRENCH_DIALECTS: [DialectEntry; 6] = [
+const FRENCH_DIALECTS: [DialectEntry; 3] = [
     (
         Dialect::FrenchQuebecois,
         "french_quebecois",
@@ -198,10 +192,7 @@ const FRENCH_DIALECTS: [DialectEntry; 6] = [
         "french_parisian",
         "Parisian French",
     ),
-    (Dialect::FrenchSwiss, "french_swiss", "Swiss French"),
-    (Dialect::FrenchBelgian, "french_belgian", "Belgian French"),
     (Dialect::FrenchAfrican, "french_african", "African French"),
-    (Dialect::FrenchChti, "french_chti", "Ch'ti French"),
 ];
 
 const ENGLISH_DIALECTS: [DialectEntry; 6] = [
@@ -557,7 +548,6 @@ fn get_tts_voices(dialect: Dialect) -> HashMap<TTSProviderType, Option<TTSVoice>
         ),
         Dialect::FrenchAfrican => build_voice_map(Some(("FgHDn7bpgpKqz7QttoyC", M)), None),
         Dialect::SpanishAndalusian => build_voice_map(None, None),
-        Dialect::FrenchChti => build_voice_map(None, None),
         Dialect::EnglishGeneralAmerican => build_voice_map(None, None),
         Dialect::EnglishRP => build_voice_map(None, None),
         Dialect::EnglishAustralian => build_voice_map(None, None),

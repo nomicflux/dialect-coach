@@ -122,24 +122,6 @@
       "source": null,
       "notes": "No specific Parisian French dialect corpus found"
     },
-    "french_swiss": {
-      "name": "Swiss French", 
-      "status": "NO_DATA",
-      "corpus_file": null,
-      "size_mb": null,
-      "entries": null,
-      "source": null,
-      "notes": "No Swiss French dialect corpus found"
-    },
-    "french_belgian": {
-      "name": "Belgian French",
-      "status": "NO_DATA", 
-      "corpus_file": null,
-      "size_mb": null,
-      "entries": null,
-      "source": null,
-      "notes": "No Belgian French dialect corpus found"
-    },
     "french_african": {
       "name": "African French",
       "status": "PROCESSED",
@@ -151,9 +133,9 @@
     }
   },
   "summary": {
-    "total_configured": 16,
+    "total_configured": 14,
     "available": 6,
-    "no_data": 6,
+    "no_data": 4,
     "unknown_need_verify": 3,
     "gated": 1,
     "audio_only": 1,
@@ -173,9 +155,7 @@
       "spanish_castilian",
       "spanish_chilean",
       "arabic_iraqi", 
-      "french_parisian",
-      "french_swiss",
-      "french_belgian"
+      "french_parisian"
     ]
   }
 }

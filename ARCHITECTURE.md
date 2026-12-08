@@ -227,11 +227,9 @@ Dialect enum is serialized using serde ID format:
 - Maghrebi (arabic_maghrebi)
 - Iraqi (arabic_iraqi)
 
-### French (5 variants)
+### French (3 variants)
 - Quebecois (french_quebecois)
 - Parisian (french_parisian)
-- Swiss (french_swiss)
-- Belgian (french_belgian)
 - African (french_african)
 
 ## Environment Variables

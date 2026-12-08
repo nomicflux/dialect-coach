@@ -196,8 +196,6 @@ mod tests {
             (Dialect::ArabicIraqi, "ar-IQ-RanaNeural"),
             (Dialect::FrenchQuebecois, "fr-CA-SylvieNeural"),
             (Dialect::FrenchParisian, "fr-FR-DeniseNeural"),
-            (Dialect::FrenchSwiss, "fr-CH-ArianeNeural"),
-            (Dialect::FrenchBelgian, "fr-BE-CharlineNeural"),
             // Note: FrenchAfrican is deliberately excluded as it doesn't exist in Azure
         ];
 

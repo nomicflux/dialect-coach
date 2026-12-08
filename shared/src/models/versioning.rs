@@ -1968,7 +1968,7 @@ mod language_deletion_tests {
 
     #[test]
     fn test_active_branch_language_reads_active_branch_dialect() {
-        let data = json!({"active_branch_id": "a", "branches": [{"id": "b", "dialect": "french_swiss"}, {"id": "a", "dialect": "spanish_mexican"}]});
+        let data = json!({"active_branch_id": "a", "branches": [{"id": "b", "dialect": "french_parisian"}, {"id": "a", "dialect": "spanish_mexican"}]});
         assert_eq!(active_branch_language(&data), Some(json!("spanish")));
         let missing = json!({"active_branch_id": "z", "branches": []});
         assert_eq!(active_branch_language(&missing), None);
@@ -2086,7 +2086,7 @@ mod language_deletion_tests {
         let mut stale = json!({"metadata": {"language": "turkish", "dialect": "spanish_mexican"}});
         repair_message_language(&mut stale, &removed);
         assert_eq!(stale["metadata"]["language"], "spanish");
-        let mut fine = json!({"metadata": {"language": "french", "dialect": "french_swiss"}});
+        let mut fine = json!({"metadata": {"language": "french", "dialect": "french_parisian"}});
         repair_message_language(&mut fine, &removed);
         assert_eq!(fine["metadata"]["language"], "french");
     }
@@ -2238,7 +2238,7 @@ mod language_deletion_tests {
 
     #[test]
     fn test_repair_selected_language_follows_active_branch() {
-        let mut data = json!({"selected_language": "swahili", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "french_swiss"}]});
+        let mut data = json!({"selected_language": "swahili", "active_branch_id": "a", "branches": [{"id": "a", "dialect": "french_parisian"}]});
         repair_selected_language(&mut data, &V7_LANGUAGES);
         assert_eq!(data["selected_language"], "french");
     }
