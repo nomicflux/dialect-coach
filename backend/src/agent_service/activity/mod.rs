@@ -1,16 +1,16 @@
 use super::{
     provider::{CompletionAgent, CompletionFormat, CompletionRequest},
     response::{
-        activity_level_instruction, extract_gender_from_dialect, formality_instruction,
-        mimic_instruction, proficiency_instruction, speaker_desc,
+        activity_level_instruction, formality_instruction, mimic_instruction,
+        proficiency_instruction, speaker_desc,
     },
     retry::retry_completion_call,
     util::normalize_json_response,
 };
 use anyhow::{Result, ensure};
-use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::{
-    ActivityDefinition, AgentUsage, ConversationContext, GenerateActivityRequest, LearningGoal,
+    ActivityDefinition, AgentUsage, ConversationContext, Gender, GenerateActivityRequest,
+    LearningGoal,
 };
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -102,15 +102,10 @@ fn authoring_prompt(request: &GenerateActivityRequest) -> String {
     }).to_string()
 }
 
-fn authoring_preamble(context: &ConversationContext, voices: &TtsVoices) -> String {
+fn authoring_preamble(context: &ConversationContext, agent_gender: Gender) -> String {
     let language_instruction =
         super::language_instructions::build_language_instruction(&context.language_option);
-    let dialect = dialect_coach_shared::dialect_features(context.dialect, voices);
-    let speaker = speaker_desc(
-        &context.dialect,
-        &context.formality,
-        &extract_gender_from_dialect(&dialect),
-    );
+    let speaker = speaker_desc(&context.dialect, &context.formality, &agent_gender);
     // Authoring has conversation context, but no retrieved dialect examples.
     let dialect_rule = mimic_instruction(false);
     let formality_rule = formality_instruction(context.formality, false);
@@ -170,7 +165,7 @@ async fn author(
 pub async fn generate(
     agent: &dyn CompletionAgent,
     request: &GenerateActivityRequest,
-    voices: &TtsVoices,
+    agent_gender: Gender,
 ) -> (Result<ActivityDefinition>, Vec<AgentUsage>) {
     if let Some(error) = precondition_error(agent, request) {
         return (Err(error), vec![]);
@@ -180,7 +175,7 @@ pub async fn generate(
         agent,
         request,
         &prompt,
-        authoring_preamble(&request.context, voices),
+        authoring_preamble(&request.context, agent_gender),
     )
     .await
 }
@@ -281,12 +276,7 @@ mod tests {
         assert_eq!(payload["proficiency"], serde_json::json!(level));
     }
     fn assert_speaker_and_script(preamble: &str, (dialect, script, formality, _): Case) {
-        let features = dialect_coach_shared::dialect_features(dialect, &TtsVoices::default());
-        assert!(preamble.contains(&speaker_desc(
-            &dialect,
-            &formality,
-            &extract_gender_from_dialect(&features)
-        )));
+        assert!(preamble.contains(&speaker_desc(&dialect, &formality, &Gender::MalePresenting)));
         assert!(
             preamble.contains(
                 &super::super::language_instructions::build_language_instruction(&script)
@@ -311,7 +301,7 @@ mod tests {
             let author = Author {
                 calls: Mutex::new(vec![]),
             };
-            let (result, _) = generate(&author, &request_for(case), &TtsVoices::default()).await;
+            let (result, _) = generate(&author, &request_for(case), Gender::MalePresenting).await;
             assert!(result.is_ok());
             for (temperature, prompt, preamble) in author.calls.lock().unwrap().iter() {
                 assert_payload(prompt, case);
@@ -356,7 +346,7 @@ mod tests {
         let author = Author {
             calls: Mutex::new(vec![]),
         };
-        let (result, usage) = generate(&author, &request, &TtsVoices::default()).await;
+        let (result, usage) = generate(&author, &request, Gender::MalePresenting).await;
         let activity = result.unwrap();
         assert_eq!(activity.goals[0].dialect, request.context.dialect);
         assert_eq!(activity.goals[0].completed, None);

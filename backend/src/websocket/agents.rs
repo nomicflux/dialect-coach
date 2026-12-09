@@ -4,7 +4,6 @@ use rig::completion::{
 use rig::one_or_many::OneOrMany;
 use uuid::Uuid;
 
-use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::{
     AIActionRequest, AgentAnalysis, AgentResponse, AgentUsage, AgentUsageStats, ChatRequest,
@@ -105,7 +104,7 @@ fn build_response_params<'a>(
     dialect: Dialect,
     history_vec: &'a [RigMessage],
     rag_config: &'a RAGConfig,
-    voices: &TtsVoices,
+    state: &AppState,
 ) -> GenerateResponseParams<'a> {
     let formality = msg_with_context.message.metadata.formality;
     let teaching_mode = msg_with_context.message.metadata.teaching_mode;
@@ -115,7 +114,8 @@ fn build_response_params<'a>(
             msg_with_context.activity.as_ref(),
         ),
         user_message: user_text,
-        dialect: dialect_features(dialect, voices),
+        dialect: dialect_features(dialect, &state.voices),
+        agent_gender: state.coach_gender(dialect),
         formality,
         teaching_mode,
         conversation_history: history_vec,
@@ -273,14 +273,7 @@ async fn run_agents_parallel(
 
     let rag_config = RAGConfig::default_config();
     let now = chrono::Utc::now().timestamp();
-    let params = build_response_params(
-        &user_text,
-        msg,
-        dialect,
-        history_vec,
-        &rag_config,
-        &state.voices,
-    );
+    let params = build_response_params(&user_text, msg, dialect, history_vec, &rag_config, state);
 
     if !has_learning_items {
         tracing::info!("Taking run_response_only path (no learning items)");
@@ -333,16 +326,6 @@ async fn call_agent_and_respond(
     respond(&msg_with_context.message, result)
 }
 
-fn extract_agent_gender(dialect: Dialect, voices: &TtsVoices) -> Gender {
-    use dialect_coach_shared::TTSProviderType;
-
-    dialect_features(dialect, voices)
-        .tts_voices
-        .get(&TTSProviderType::ElevenLabs)
-        .and_then(|voice| voice.as_ref().map(|v| v.gender))
-        .unwrap_or(Gender::FemalePresenting)
-}
-
 fn format_gender_context(user_gender: UserGender, agent_gender: Gender) -> String {
     let user_gender_str = match user_gender {
         UserGender::Male => "male",
@@ -366,11 +349,10 @@ fn build_conversation_instruction(
     dialect: Dialect,
     formality: dialect_coach_shared::Formality,
     user_gender: UserGender,
-    voices: &TtsVoices,
+    agent_gender: Gender,
 ) -> String {
     let dialect_name = dialect.name();
     let formality_name = formality.name();
-    let agent_gender = extract_agent_gender(dialect, voices);
     let gender_context = format_gender_context(user_gender, agent_gender);
 
     match action {
@@ -452,7 +434,7 @@ fn conversation_prompt(
     action: &AIActionRequest,
     context: &dialect_coach_shared::ConversationContext,
     session_id: Uuid,
-    voices: &TtsVoices,
+    agent_gender: Gender,
 ) -> Message {
     let dialect = context.dialect;
     let instruction = build_conversation_instruction(
@@ -460,7 +442,7 @@ fn conversation_prompt(
         dialect,
         context.formality,
         context.user_gender,
-        voices,
+        agent_gender,
     );
     let metadata = MessageMetadata::at_now(
         context.formality,
@@ -479,7 +461,12 @@ async fn process_conversation_action(
     user_id: Uuid,
     session_id: Uuid,
 ) -> Message {
-    let prompt_message = conversation_prompt(action, context, session_id, &state.voices);
+    let prompt_message = conversation_prompt(
+        action,
+        context,
+        session_id,
+        state.coach_gender(context.dialect),
+    );
     let result = call_agent_for_conversation_action(state, action, user_id).await;
     respond(&prompt_message, result)
 }
@@ -537,14 +524,15 @@ fn conversation_params<'a>(
     instruction: &'a str,
     history: &'a [RigMessage],
     rag_config: &'a RAGConfig,
-    voices: &TtsVoices,
+    state: &AppState,
 ) -> GenerateResponseParams<'a> {
     GenerateResponseParams {
         activity: crate::agent_service::response::PartnerActivity::from_context(
             context.activity.as_ref(),
         ),
         user_message: instruction,
-        dialect: dialect_features(context.dialect, voices),
+        dialect: dialect_features(context.dialect, &state.voices),
+        agent_gender: state.coach_gender(context.dialect),
         formality: context.formality,
         teaching_mode: context.teaching_mode,
         conversation_history: history,
@@ -603,11 +591,11 @@ async fn run_action_agents(
         context.dialect,
         context.formality,
         context.user_gender,
-        &state.voices,
+        state.coach_gender(context.dialect),
     );
     let history = build_context_from_messages(&context.context_messages);
     let rag_config = RAGConfig::default_config();
-    let params = conversation_params(context, &instruction, &history, &rag_config, &state.voices);
+    let params = conversation_params(context, &instruction, &history, &rag_config, state);
     let empty = String::new();
     let allowed = action_analysis_allowed(state, context, usage_stats);
     let analysis_params = action_analysis_params(context, &empty, allowed);
@@ -660,7 +648,12 @@ async fn start_activity(
         .await
         .map_err(|e| e.to_string())?;
     Ok(handle_agent_success(
-        &conversation_prompt(action, context, session_id, &state.voices),
+        &conversation_prompt(
+            action,
+            context,
+            session_id,
+            state.coach_gender(context.dialect),
+        ),
         result,
     ))
 }
@@ -865,12 +858,13 @@ mod tests {
         let action = AIActionRequest::StartConversation {
             context: Box::new(context.clone()),
         };
-        let prompt = conversation_prompt(&action, &context, Uuid::new_v4(), &TtsVoices::default());
+        let prompt = conversation_prompt(&action, &context, Uuid::new_v4(), Gender::MalePresenting);
         assert!(
             prompt
                 .get_content()
                 .starts_with("[System: Please greet the user")
         );
+        assert!(prompt.get_content().contains("You are male"));
         assert_eq!(prompt.metadata.formality, Formality::Formal);
         assert_eq!(prompt.metadata.dialect, Dialect::SpanishArgentinian);
     }

@@ -1,4 +1,5 @@
-use dialect_coach_shared::{Dialect, DialectWithFeatures, Formality, Gender, TTSProviderType};
+use dialect_coach_shared::config::TtsVoices;
+use dialect_coach_shared::{Dialect, Formality, Gender, TTSProviderType, dialect_features};
 
 fn formality_description(base: &str, formality: &Formality) -> String {
     match formality {
@@ -50,19 +51,27 @@ pub(crate) fn formality_instruction(formality: Formality, reference_examples: bo
     format!("2. MAINTAIN FORMALITY: Match the {label} formality level{examples}")
 }
 
-pub(crate) fn extract_gender_from_dialect(dialect_with_features: &DialectWithFeatures) -> Gender {
-    dialect_with_features
-        .tts_voices
-        .get(&TTSProviderType::ElevenLabs)
-        .and_then(|voice| voice.as_ref().map(|v| v.gender))
-        .unwrap_or(Gender::FemalePresenting)
+/// The coach's gender is the gender of the voice that speaks: the dialect's
+/// configured voice for the running TTS provider.
+pub(crate) fn voice_gender(
+    dialect: Dialect,
+    voices: &TtsVoices,
+    provider: Option<TTSProviderType>,
+) -> Gender {
+    provider
+        .and_then(|p| {
+            dialect_features(dialect, voices)
+                .tts_voices
+                .remove(&p)
+                .flatten()
+        })
+        .map_or(Gender::FemalePresenting, |voice| voice.gender)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialect_coach_shared::config::{ConfiguredVoice, DialectVoices, TtsVoices};
-    use dialect_coach_shared::dialect_features;
+    use dialect_coach_shared::config::{ConfiguredVoice, DialectVoices};
 
     #[test]
     fn test_mimic_instruction_depends_on_examples() {
@@ -119,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_gender_from_dialect_uses_elevenlabs() {
+    fn test_voice_gender_is_the_running_providers_voice_gender() {
         let voice = |name: &str, gender| {
             Some(ConfiguredVoice {
                 name: name.into(),
@@ -133,12 +142,14 @@ mod tests {
                 azure: voice("az-voice", Gender::FemalePresenting),
             },
         )]);
-        let features = dialect_features(Dialect::SpanishArgentinian, &voices);
-        let gender = extract_gender_from_dialect(&features);
+        let gender = |provider| voice_gender(Dialect::SpanishArgentinian, &voices, provider);
         assert_eq!(
-            gender,
-            Gender::MalePresenting,
-            "Should extract Male from ElevenLabs voice, not Female from Azure"
+            gender(Some(TTSProviderType::ElevenLabs)),
+            Gender::MalePresenting
+        );
+        assert_eq!(
+            gender(Some(TTSProviderType::Azure)),
+            Gender::FemalePresenting
         );
     }
 }

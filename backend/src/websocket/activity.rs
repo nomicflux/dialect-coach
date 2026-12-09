@@ -27,7 +27,7 @@ pub async fn generate(
     let (result, response_usage) = crate::agent_service::activity::generate(
         state.agent.planning_agent.as_ref(),
         &request,
-        &state.voices,
+        state.coach_gender(request.context.dialect),
     )
     .await;
     user_state::update_and_save_usage(

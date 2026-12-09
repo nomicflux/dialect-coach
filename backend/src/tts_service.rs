@@ -1,6 +1,7 @@
 pub mod azure_tts_provider;
 pub mod eleven_labs_tts_provider;
 
+use dialect_coach_shared::models::TTSProviderType;
 use dialect_coach_shared::tts::{TextToSpeechProvider, TtsError, TtsRequest, TtsResponse};
 use std::sync::Arc;
 use tracing::info;
@@ -51,6 +52,10 @@ impl TtsService {
     /// Get the provider name
     pub fn provider_name(&self) -> &'static str {
         self.provider.provider_name()
+    }
+
+    pub fn provider_type(&self) -> TTSProviderType {
+        self.provider.provider_type()
     }
 
     /// Clear the cache

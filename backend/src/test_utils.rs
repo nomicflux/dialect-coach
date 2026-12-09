@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use dialect_coach_shared::{
-    CefrLevel, Dialect, DialectWithFeatures, Formality, LanguageLevel, TeachingMode, UserGender,
+    CefrLevel, Dialect, DialectWithFeatures, Formality, Gender, LanguageLevel, TeachingMode,
+    UserGender,
 };
 use rig::completion::{
     Message as RigMessage, message::AssistantContent, message::Text, message::UserContent,
@@ -45,6 +46,7 @@ impl<'a> SelfChat<'a> {
             activity: None,
             user_message: message,
             dialect: self.dialect.clone(),
+            agent_gender: Gender::FemalePresenting,
             formality: self.formality,
             teaching_mode: TeachingMode::Immersive,
             conversation_history: history,

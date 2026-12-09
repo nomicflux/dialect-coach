@@ -7,6 +7,7 @@ use crate::rate_limiter;
 use crate::selection_cache::SelectionCache;
 use crate::tts_handler::TtsState;
 use dialect_coach_shared::config::TtsVoices;
+use dialect_coach_shared::{Dialect, Gender};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -35,4 +36,15 @@ pub struct AppState {
     pub tts: Option<TtsState>,
     /// Each dialect's configured voices.
     pub voices: Arc<TtsVoices>,
+}
+
+impl AppState {
+    /// The coach's gender: that of the dialect's voice for the running TTS provider.
+    pub fn coach_gender(&self, dialect: Dialect) -> Gender {
+        agent_service::response::voice_gender(
+            dialect,
+            &self.voices,
+            self.tts.as_ref().map(|tts| tts.service.provider_type()),
+        )
+    }
 }

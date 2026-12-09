@@ -474,6 +474,7 @@ fn system_content_for(params: &GenerateResponseParams<'_>, has_examples: bool) -
     };
     build_system_content(
         params.dialect.clone(),
+        params.agent_gender,
         params.formality,
         params.teaching_mode,
         params.learning_goals,

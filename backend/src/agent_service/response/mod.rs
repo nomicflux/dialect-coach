@@ -1,5 +1,5 @@
 use dialect_coach_shared::{
-    DialectWithFeatures, Explained, Exploratory, Formality, LanguageLevel, LanguageOption,
+    DialectWithFeatures, Explained, Exploratory, Formality, Gender, LanguageLevel, LanguageOption,
     LearningGoal, Mistake, TeachingMode, Translated, UserGender,
 };
 use rig::completion::Message as RigMessage;
@@ -21,9 +21,7 @@ mod speaker;
 mod system_content;
 mod teaching;
 
-pub(crate) use speaker::{
-    extract_gender_from_dialect, formality_instruction, mimic_instruction, speaker_desc,
-};
+pub(crate) use speaker::{formality_instruction, mimic_instruction, speaker_desc, voice_gender};
 pub(crate) use teaching::language_level_instruction as activity_level_instruction;
 pub(crate) use teaching::proficiency_instruction;
 
@@ -60,6 +58,7 @@ pub struct GenerateResponseParams<'a> {
     pub activity: Option<PartnerActivity<'a>>,
     pub user_message: &'a str,
     pub dialect: DialectWithFeatures,
+    pub agent_gender: Gender,
     pub formality: Formality,
     pub teaching_mode: TeachingMode,
     pub conversation_history: &'a [RigMessage],
@@ -79,7 +78,8 @@ pub struct ResponseContext {
     pub response_agent: Arc<dyn CompletionAgent>,
     pub learning_agent: Arc<dyn CompletionAgent>,
     pub pronunciation_agent: Arc<dyn CompletionAgent>,
-    pub qdrant: Arc<QdrantService>,
+    /// None when Qdrant is disabled: replies then use no corpus examples.
+    pub qdrant: Option<Arc<QdrantService>>,
     pub embeddings: Arc<dyn TextEmbedder>,
     pub keyword_extractor: Arc<KeywordExtractor>,
 }

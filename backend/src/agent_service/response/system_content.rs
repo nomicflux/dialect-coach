@@ -2,14 +2,12 @@ use dialect_coach_shared::models::LanguageOption;
 use dialect_coach_shared::models::learning_item::{LearningItem, LearningItemType};
 use dialect_coach_shared::models::plan::{LanguagePlan, PlanStep, StepType};
 use dialect_coach_shared::{
-    DialectWithFeatures, Formality, LanguageLevel, LearningGoal, PastLearningItems, TeachingMode,
-    UserGender,
+    DialectWithFeatures, Formality, Gender, LanguageLevel, LearningGoal, PastLearningItems,
+    TeachingMode, UserGender,
 };
 
 use super::config::{CONTENT_FILTERING_DIRECTIVES, RESPONSE_JSON_OUTPUT_FORMAT};
-use super::speaker::{
-    extract_gender_from_dialect, formality_instruction, mimic_instruction, speaker_desc,
-};
+use super::speaker::{formality_instruction, mimic_instruction, speaker_desc};
 use super::teaching::{
     language_level_instruction, level_checklist, mode_checklist, proficiency_instruction,
     response_teaching_desc,
@@ -144,6 +142,7 @@ fn build_debug_system_content(
 #[derive(Clone, Copy)]
 struct SystemInputs<'a> {
     dialect: &'a DialectWithFeatures,
+    agent_gender: Gender,
     formality: Formality,
     teaching_mode: TeachingMode,
     learning_goals: &'a [LearningGoal],
@@ -168,8 +167,7 @@ impl SystemInputs<'_> {
                 self.dialect.dialect.name()
             )
         } else {
-            let gender = extract_gender_from_dialect(self.dialect);
-            speaker_desc(&self.dialect.dialect, &self.formality, &gender)
+            speaker_desc(&self.dialect.dialect, &self.formality, &self.agent_gender)
         }
     }
 
@@ -338,6 +336,7 @@ fn build_normal_content(inputs: &SystemInputs<'_>) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_system_content(
     dialect: DialectWithFeatures,
+    agent_gender: Gender,
     formality: Formality,
     teaching_mode: TeachingMode,
     learning_goals: &[LearningGoal],
@@ -351,6 +350,7 @@ pub(crate) fn build_system_content(
 ) -> String {
     let inputs = SystemInputs {
         dialect: &dialect,
+        agent_gender,
         formality,
         teaching_mode,
         learning_goals,
@@ -389,6 +389,7 @@ mod tests {
 
         let content = build_system_content(
             dialect_features(dialect, &TtsVoices::default()),
+            Gender::FemalePresenting,
             formality,
             teaching_mode,
             &learning_goals,
@@ -418,6 +419,7 @@ mod tests {
 
         let content = build_system_content(
             dialect_features(Dialect::SpanishArgentinian, &TtsVoices::default()),
+            Gender::FemalePresenting,
             Formality::Informal,
             TeachingMode::Immersive,
             &learning_goals,
@@ -430,7 +432,6 @@ mod tests {
             true,
         );
 
-        assert!(content.contains("# YOUR ROLE"));
         assert!(content.contains("MIMIC THE PATTERNS"));
         assert!(content.contains("MAINTAIN FORMALITY"));
         assert!(content.contains("informal"));
@@ -440,9 +441,31 @@ mod tests {
     }
 
     #[test]
+    fn test_build_system_content_role_has_the_coach_gender() {
+        let content = build_system_content(
+            dialect_features(Dialect::SpanishArgentinian, &TtsVoices::default()),
+            Gender::MalePresenting,
+            Formality::Informal,
+            TeachingMode::Immersive,
+            &[],
+            &PastLearningItems::default(),
+            UserGender::NonBinary,
+            &None,
+            &None,
+            LanguageLevel::Cefr(CefrLevel::A2),
+            None,
+            false,
+        );
+
+        assert!(content.contains("# YOUR ROLE"));
+        assert!(content.contains("You are a male-presenting native Argentinian Spanish speaker"));
+    }
+
+    #[test]
     fn test_build_system_content_without_examples_mimics_dialect() {
         let content = build_system_content(
             dialect_features(Dialect::SpanishArgentinian, &TtsVoices::default()),
+            Gender::FemalePresenting,
             Formality::Informal,
             TeachingMode::Immersive,
             &[],
@@ -603,6 +626,7 @@ mod tests {
 
         let content = build_system_content(
             dialect_features(dialect, &TtsVoices::default()),
+            Gender::FemalePresenting,
             formality,
             teaching_mode,
             &learning_goals,
@@ -629,6 +653,7 @@ mod tests {
 
         let content = build_system_content(
             dialect_features(dialect, &TtsVoices::default()),
+            Gender::FemalePresenting,
             formality,
             teaching_mode,
             &learning_goals,
@@ -656,6 +681,7 @@ mod activity_prompt_tests {
                 dialect_coach_shared::Dialect::SpanishMexican,
                 &TtsVoices::default(),
             ),
+            Gender::FemalePresenting,
             Formality::Informal,
             TeachingMode::Immersive,
             &[],
@@ -681,6 +707,7 @@ mod activity_prompt_tests {
                 dialect_coach_shared::Dialect::SpanishMexican,
                 &TtsVoices::default(),
             ),
+            Gender::FemalePresenting,
             Formality::Informal,
             mode,
             &[],

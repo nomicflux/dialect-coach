@@ -23,8 +23,9 @@ use dialect_coach_backend::{
     rag_config::RAGConfig,
 };
 use dialect_coach_shared::{
-    ActivityDefinition, AgentResponse, AgentUsage, Dialect, Formality, GenerateActivityRequest,
-    Mistake, MistakeCategory, PlanRequest, PlanSource, TeachingMode, UserGender, UserState,
+    ActivityDefinition, AgentResponse, AgentUsage, Dialect, Formality, Gender,
+    GenerateActivityRequest, Mistake, MistakeCategory, PlanRequest, PlanSource, TeachingMode,
+    UserGender, UserState,
     config::{LlmConfig, TtsVoices},
     dialect_features,
 };
@@ -307,6 +308,7 @@ fn corpus_params<'a>(history: &'a [RigMessage], rag: &'a RAGConfig) -> GenerateR
         activity: None,
         user_message: INPUT,
         dialect: dialect_features(CORPUS_DIALECT, &TtsVoices::default()),
+        agent_gender: Gender::FemalePresenting,
         formality: Formality::Informal,
         teaching_mode: TeachingMode::Corrective,
         conversation_history: history,
@@ -553,7 +555,7 @@ async fn assert_local_activity(
     planning: &dyn CompletionAgent,
     request: &GenerateActivityRequest,
 ) {
-    let (activity, _) = activity::generate(planning, request, &TtsVoices::default()).await;
+    let (activity, _) = activity::generate(planning, request, Gender::FemalePresenting).await;
     assert_activity_fields(&activity.unwrap());
     let activity_request = state.llm.lock().unwrap().pop().unwrap();
     assert_eq!(activity_request["model"], "planning");
@@ -576,7 +578,7 @@ async fn assert_unsupported_temperature(
     )
     .unwrap();
     let (error, usage) =
-        activity::generate(unsupported.as_ref(), request, &TtsVoices::default()).await;
+        activity::generate(unsupported.as_ref(), request, Gender::FemalePresenting).await;
     assert!(
         error
             .unwrap_err()
