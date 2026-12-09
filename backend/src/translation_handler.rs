@@ -78,6 +78,39 @@ fn translate_response(
     }
 }
 
+fn formality_description(formality: Formality) -> &'static str {
+    match formality {
+        Formality::Formal => "formal and polite",
+        Formality::ProfessionalCasual => "professional yet casual",
+        Formality::Informal => "casual and conversational",
+        Formality::Slang => "informal with slang and colloquialisms",
+    }
+}
+
+fn translation_prompt(
+    phrase: &str,
+    context: &str,
+    dialect: Dialect,
+    formality: Formality,
+) -> String {
+    format!(
+        r#"The phrase \"{}\" appears in this {} ({}) sentence: \"{}\"\n\n\
+Provide the ENGLISH translation of \"{}\". The context is only used for disambiguation of meaning.\n\n\
+CRITICAL: The 'target_text' field MUST be the EXACT phrase \"{}\" character-for-character.\n\
+Do NOT modify, correct, normalize, or transliterate \"{}\". Copy it exactly as given.\n\n\
+Return JSON array: [{{\"target_text\": \"{}\", \"english\": \"English meaning of {}\"}}, ...]"#,
+        phrase,
+        dialect.name(),
+        formality_description(formality),
+        context,
+        phrase,
+        phrase,
+        phrase,
+        phrase,
+        phrase,
+    )
+}
+
 /// Core translation function using AgentService
 async fn translate_phrase(
     state: &AppState,
@@ -86,31 +119,9 @@ async fn translate_phrase(
     dialect: Dialect,
     formality: Formality,
 ) -> Result<Vec<PhraseTranslation>> {
-    let formality_desc = match formality {
-        Formality::Formal => "formal and polite",
-        Formality::ProfessionalCasual => "professional yet casual",
-        Formality::Informal => "casual and conversational",
-        Formality::Slang => "informal with slang and colloquialisms",
-    };
-
     let system_preamble = "Return ONLY valid JSON array format. Each element must have 'target_text' and 'english' fields. No other text, no markdown formatting, just the JSON array.";
 
-    let translation_prompt = format!(
-        r#"The phrase \"{}\" appears in this {} ({}) sentence: \"{}\"\n\n\
-Provide the ENGLISH translation of \"{}\". The context is only used for disambiguation of meaning.\n\n\
-CRITICAL: The 'target_text' field MUST be the EXACT phrase \"{}\" character-for-character.\n\
-Do NOT modify, correct, normalize, or transliterate \"{}\". Copy it exactly as given.\n\n\
-Return JSON array: [{{\"target_text\": \"{}\", \"english\": \"English meaning of {}\"}}, ...]"#,
-        phrase,
-        dialect.name(),
-        formality_desc,
-        context,
-        phrase,
-        phrase,
-        phrase,
-        phrase,
-        phrase,
-    );
+    let translation_prompt = translation_prompt(phrase, context, dialect, formality);
 
     let response = state
         .agent
@@ -163,7 +174,10 @@ mod tests {
             request.formality.unwrap().parse::<Formality>().unwrap(),
             Formality::Informal
         );
+    }
 
+    #[test]
+    fn test_parse_invalid_dialect() {
         // Test invalid dialect parsing
         let invalid_request = TranslateRequest {
             phrase: "Hello".to_string(),

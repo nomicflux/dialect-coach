@@ -3,82 +3,135 @@ use crate::app::app_state::{
     ActivityOperation, AppState, AppStateAction, BranchAction, SessionAction, SessionState,
     UIState, UIStateAction, UserDomainAction,
 };
+use crate::services::connection::RequestError;
 use crate::services::persistence::StoredRequest;
 use dialect_coach_shared::{
-    AIActionRequest, ChatRequest, ClientMessage, EvaluateActivityRequest, GenerateActivityRequest,
-    Reply, StudyRequest, UserState,
+    AIActionRequest, ActivitySnapshot, ChatRequest, ClientMessage, ConversationBranch,
+    ConversationContext, EvaluateActivityRequest, GenerateActivityRequest, Message, Reply,
+    StudyRequest, UserState,
 };
 use gloo::timers::callback::Timeout;
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
 
+fn branch_messages(user: &UserState, branch: &ConversationBranch) -> Vec<Message> {
+    branch
+        .message_ids
+        .iter()
+        .filter_map(|id| user.msg_by_id(*id))
+        .collect()
+}
+
+fn generation_target(ui: &UIState, user: &UserState) -> Option<(Uuid, Option<Uuid>)> {
+    let branch_id = user.active_branch_id;
+    let busy = ui
+        .activities
+        .get(&branch_id)
+        .is_some_and(|a| a.busy.is_some());
+    let active = user
+        .current_activity(branch_id)
+        .is_some_and(|s| s.is_active());
+    let branch = user.branches.iter().find(|b| b.id == branch_id)?;
+    (!busy && !active).then_some((branch_id, branch.leaf_message_id))
+}
+
+fn generate_request(
+    user: &UserState,
+    branch_id: Uuid,
+    description: String,
+) -> GenerateActivityRequest {
+    let messages = user
+        .get_active_branch_messages()
+        .into_iter()
+        .cloned()
+        .collect();
+    GenerateActivityRequest {
+        user_id: user.user_id,
+        branch_id,
+        description: (!description.trim().is_empty()).then_some(description),
+        context: user.build_action_context(messages),
+    }
+}
+
+async fn finish_generate(
+    future: impl Future<Output = Result<Reply, RequestError>>,
+    session: UseReducerHandle<SessionState>,
+    ui: UseReducerHandle<UIState>,
+    branch_id: Uuid,
+    expected_head: Option<Uuid>,
+) {
+    match future.await {
+        Ok(Reply::ActivityGenerated(Ok(definition))) => {
+            let id = definition.activity_id;
+            session.dispatch(SessionAction::Domain(UserDomainAction::Branch(
+                BranchAction::ActivityGenerated {
+                    branch_id,
+                    expected_head,
+                    definition,
+                },
+            )));
+            ui.dispatch(UIStateAction::ActivityFinished(branch_id, None));
+            ui.dispatch(UIStateAction::ActivityInstalled(branch_id, id));
+        }
+        _ => ui.dispatch(UIStateAction::ActivityFinished(
+            branch_id,
+            Some(ActivityOperation::Generate),
+        )),
+    }
+}
+
+fn start_generate(
+    app: &UseReducerHandle<AppState>,
+    session: &UseReducerHandle<SessionState>,
+    ui: &UseReducerHandle<UIState>,
+    description: String,
+) {
+    let Some(user) = &session.user else {
+        return;
+    };
+    let Some((branch_id, head)) = generation_target(ui, user) else {
+        return;
+    };
+    let request = generate_request(user, branch_id, description);
+    ui.dispatch(UIStateAction::ActivityBusy(
+        branch_id,
+        ActivityOperation::Generate,
+    ));
+    let future = app
+        .connection
+        .request(ClientMessage::Study(StudyRequest::GenerateActivity(
+            Box::new(request),
+        )));
+    spawn_local(finish_generate(
+        future,
+        session.clone(),
+        ui.clone(),
+        branch_id,
+        head,
+    ));
+}
+
 pub fn generate(
     app: UseReducerHandle<AppState>,
     session: UseReducerHandle<SessionState>,
     ui: UseReducerHandle<UIState>,
 ) -> Callback<String> {
-    Callback::from(move |description: String| {
-        let Some(user) = &session.user else {
-            return;
-        };
-        let branch_id = user.active_branch_id;
-        if ui
-            .activities
-            .get(&branch_id)
-            .is_some_and(|a| a.busy.is_some())
-            || user
-                .current_activity(branch_id)
-                .is_some_and(|s| s.is_active())
-        {
-            return;
-        }
-        let Some(branch) = user.branches.iter().find(|b| b.id == branch_id) else {
-            return;
-        };
-        let expected_head = branch.leaf_message_id;
-        let messages = user
-            .get_active_branch_messages()
-            .into_iter()
-            .cloned()
-            .collect();
-        let request = GenerateActivityRequest {
-            user_id: user.user_id,
-            branch_id,
-            description: (!description.trim().is_empty()).then_some(description),
-            context: user.build_action_context(messages),
-        };
-        ui.dispatch(UIStateAction::ActivityBusy(
-            branch_id,
-            ActivityOperation::Generate,
-        ));
-        let future = app
-            .connection
-            .request(ClientMessage::Study(StudyRequest::GenerateActivity(
-                Box::new(request),
-            )));
-        let (session, ui) = (session.clone(), ui.clone());
-        spawn_local(async move {
-            match future.await {
-                Ok(Reply::ActivityGenerated(Ok(definition))) => {
-                    let id = definition.activity_id;
-                    session.dispatch(SessionAction::Domain(UserDomainAction::Branch(
-                        BranchAction::ActivityGenerated {
-                            branch_id,
-                            expected_head,
-                            definition,
-                        },
-                    )));
-                    ui.dispatch(UIStateAction::ActivityFinished(branch_id, None));
-                    ui.dispatch(UIStateAction::ActivityInstalled(branch_id, id));
-                }
-                _ => ui.dispatch(UIStateAction::ActivityFinished(
-                    branch_id,
-                    Some(ActivityOperation::Generate),
-                )),
-            }
-        });
-    })
+    Callback::from(move |description: String| start_generate(&app, &session, &ui, description))
+}
+
+fn opening_context(ui: &UIState, user: &UserState, branch_id: Uuid) -> Option<ConversationContext> {
+    let busy = ui
+        .activities
+        .get(&branch_id)
+        .is_some_and(|a| a.busy.is_some());
+    let branch = user.branches.iter().find(|b| b.id == branch_id)?;
+    let context = user.build_branch_action_context(branch_id, branch_messages(user, branch))?;
+    let active = context
+        .activity
+        .as_ref()
+        .is_some_and(|a| a.snapshot.is_active());
+    (!busy && active).then_some(context)
 }
 
 pub fn open(
@@ -90,31 +143,9 @@ pub fn open(
     let Some(user) = &session.user else {
         return;
     };
-    if ui
-        .activities
-        .get(&branch_id)
-        .is_some_and(|a| a.busy.is_some())
-    {
-        return;
-    }
-    let Some(branch) = user.branches.iter().find(|b| b.id == branch_id) else {
+    let Some(context) = opening_context(ui, user, branch_id) else {
         return;
     };
-    let messages = branch
-        .message_ids
-        .iter()
-        .filter_map(|id| user.msg_by_id(*id))
-        .collect();
-    let Some(context) = user.build_branch_action_context(branch_id, messages) else {
-        return;
-    };
-    if !context
-        .activity
-        .as_ref()
-        .is_some_and(|a| a.snapshot.is_active())
-    {
-        return;
-    }
     let request = chat_action(
         app.session_id(),
         user.user_id,
@@ -154,17 +185,30 @@ pub fn commit_focused_goal() {
     }
 }
 
+fn needs_check(
+    branch: &ConversationBranch,
+    activity: &ActivitySnapshot,
+    last_user: Option<Uuid>,
+) -> bool {
+    let position = |id: Uuid| branch.message_ids.iter().position(|m| *m == id);
+    let checked = activity.last_checked_message_id.and_then(position);
+    let user_index = last_user.and_then(position);
+    let edited = branch
+        .activity_snapshots
+        .iter()
+        .find(|s| s.definition.activity_id == activity.definition.activity_id)
+        .is_some_and(|first| first.snapshot_id != activity.snapshot_id);
+    (activity.last_checked_message_id.is_none() && (last_user.is_some() || edited))
+        || user_index > checked
+}
+
 fn check_token(user: &UserState, branch_id: Uuid, force: bool) -> Option<(Uuid, Option<Uuid>)> {
     let activity = user.current_activity(branch_id).filter(|s| s.is_active())?;
     if activity.definition.goals.is_empty() {
         return None;
     }
     let branch = user.branches.iter().find(|b| b.id == branch_id)?;
-    let messages: Vec<_> = branch
-        .message_ids
-        .iter()
-        .filter_map(|id| user.msg_by_id(*id))
-        .collect();
+    let messages = branch_messages(user, branch);
     let context = user.activity_context(branch_id, &messages)?;
     if context.activity_message_ids.is_empty() {
         return None;
@@ -174,23 +218,7 @@ fn check_token(user: &UserState, branch_id: Uuid, force: bool) -> Option<(Uuid, 
         .rev()
         .find(|m| !m.is_agent() && context.activity_message_ids.contains(&m.id))
         .map(|m| m.id);
-    let checked = activity
-        .last_checked_message_id
-        .and_then(|id| branch.message_ids.iter().position(|m| *m == id));
-    let user_index = last_user.and_then(|id| branch.message_ids.iter().position(|m| *m == id));
-    let edited = branch
-        .activity_snapshots
-        .iter()
-        .find(|s| s.definition.activity_id == activity.definition.activity_id)
-        .is_some_and(|first| first.snapshot_id != activity.snapshot_id);
-    if force
-        || (activity.last_checked_message_id.is_none() && (last_user.is_some() || edited))
-        || user_index > checked
-    {
-        Some((activity.snapshot_id, last_user))
-    } else {
-        None
-    }
+    (force || needs_check(branch, activity, last_user)).then_some((activity.snapshot_id, last_user))
 }
 
 #[hook]
@@ -333,10 +361,9 @@ mod tests {
     use super::*;
     use crate::app::app_state::user::reducer::{reduce_branch, reduce_learning, reduce_message};
     use crate::app::app_state::{GoalTarget, LearningAction, MessageAction};
-    use dialect_coach_shared::{ActivityDefinition, AgentResponse, LearningGoal, Message};
+    use dialect_coach_shared::{ActivityDefinition, AgentResponse, LearningGoal};
 
-    #[test]
-    fn opening_does_not_trigger_second_check_but_edits_and_explicit_retry_do() {
+    fn user_with_activity() -> (UserState, Uuid, Uuid, Message) {
         let mut user = UserState::new(Uuid::new_v4());
         let branch = user.active_branch_id;
         let old = user.create_user_msg(Uuid::new_v4(), "Earlier conversation");
@@ -354,37 +381,25 @@ mod tests {
             }],
         };
         let activity_id = definition.activity_id;
-        reduce_branch(
-            &mut user,
-            BranchAction::ActivityGenerated {
-                branch_id: branch,
-                expected_head: Some(old.id),
-                definition,
-            },
-        );
-        assert!(check_token(&user, branch, false).is_none());
-        let opening = Message::agent_message(
-            AgentResponse::from("¿Cuándo?"),
-            old.metadata.clone(),
-            Some(old.id),
-        );
-        reduce_message(&mut user, MessageAction::Add(opening));
-        assert!(check_token(&user, branch, false).is_none());
-        assert!(check_token(&user, branch, true).is_some());
-        reduce_learning(
-            &mut user,
-            LearningAction::UpdateGoal(
-                GoalTarget::Activity {
-                    branch_id: branch,
-                    activity_id,
-                },
-                0,
-                "Agree a time and place".into(),
-            ),
-        );
-        assert!(check_token(&user, branch, false).is_some());
-        let input = user.create_user_msg(Uuid::new_v4(), "A las seis");
-        reduce_message(&mut user, MessageAction::Add(input.clone()));
+        let action = BranchAction::ActivityGenerated {
+            branch_id: branch,
+            expected_head: Some(old.id),
+            definition,
+        };
+        reduce_branch(&mut user, action);
+        (user, branch, activity_id, old)
+    }
+
+    fn edit_goal(user: &mut UserState, branch: Uuid, activity_id: Uuid) {
+        let target = GoalTarget::Activity {
+            branch_id: branch,
+            activity_id,
+        };
+        let action = LearningAction::UpdateGoal(target, 0, "Agree a time and place".into());
+        reduce_learning(user, action);
+    }
+
+    fn confirm_goal(user: &mut UserState, branch: Uuid, input: &Message) {
         let messages = user
             .get_active_branch_messages()
             .into_iter()
@@ -401,41 +416,69 @@ mod tests {
         let mut analysis = dialect_coach_shared::AgentAnalysis::new();
         analysis.goal_completion = Some(vec![true]);
         response.analysis = Some(analysis);
-        let reply = Message::agent_message(response, input.metadata.clone(), Some(input.id));
-        reduce_message(
-            &mut user,
-            MessageAction::Reply {
-                message: reply,
-                origin,
-            },
-        );
-        assert!(
-            check_token(&user, branch, false).is_none(),
-            "new assistant confirmation waits for next user/check"
-        );
+        let message = Message::agent_message(response, input.metadata.clone(), Some(input.id));
+        reduce_message(user, MessageAction::Reply { message, origin });
+    }
+
+    fn retried_force_check(branch: Uuid) -> bool {
         let ui = UIState::default()
             .apply_action(UIStateAction::ActivityFinished(
                 branch,
                 Some(ActivityOperation::Check),
             ))
             .apply_action(UIStateAction::ActivityRetryCheck(branch));
-        assert!(
-            check_token(&user, branch, ui.activities[&branch].force_check).is_some(),
-            "explicit retry checks without another user message"
+        ui.activities[&branch].force_check
+    }
+
+    fn add_opening(user: &mut UserState, old: &Message) {
+        let opening = Message::agent_message(
+            AgentResponse::from("¿Cuándo?"),
+            old.metadata.clone(),
+            Some(old.id),
         );
-        reduce_branch(&mut user, BranchAction::Create(input.id));
+        reduce_message(user, MessageAction::Add(opening));
+    }
+
+    fn add_user_input(user: &mut UserState, text: &str) -> Message {
+        let input = user.create_user_msg(Uuid::new_v4(), text);
+        reduce_message(user, MessageAction::Add(input.clone()));
+        input
+    }
+
+    fn end_activity(user: &mut UserState, branch: Uuid, activity_id: Uuid) {
+        let end = BranchAction::EndActivity {
+            branch_id: branch,
+            activity_id,
+        };
+        reduce_branch(user, end);
+    }
+
+    #[test]
+    fn opening_does_not_trigger_second_check_but_edits_and_explicit_retry_do() {
+        let (mut user, branch, activity_id, old) = user_with_activity();
+        assert!(check_token(&user, branch, false).is_none());
+        add_opening(&mut user, &old);
+        assert!(check_token(&user, branch, false).is_none());
+        assert!(check_token(&user, branch, true).is_some());
+        edit_goal(&mut user, branch, activity_id);
+        assert!(check_token(&user, branch, false).is_some());
+        let input = add_user_input(&mut user, "A las seis");
+        confirm_goal(&mut user, branch, &input);
+        let waits = check_token(&user, branch, false).is_none();
         assert!(
-            check_token(&user, user.active_branch_id, false).is_some(),
+            waits,
+            "new assistant confirmation waits for next user/check"
+        );
+        let retry = check_token(&user, branch, retried_force_check(branch)).is_some();
+        assert!(retry, "explicit retry checks without another user message");
+        reduce_branch(&mut user, BranchAction::Create(input.id));
+        let forked = check_token(&user, user.active_branch_id, false).is_some();
+        assert!(
+            forked,
             "fork at unchecked user input must check inherited prefix"
         );
         reduce_branch(&mut user, BranchAction::Switch(branch));
-        reduce_branch(
-            &mut user,
-            BranchAction::EndActivity {
-                branch_id: branch,
-                activity_id,
-            },
-        );
+        end_activity(&mut user, branch, activity_id);
         assert!(check_token(&user, branch, true).is_none());
     }
 }

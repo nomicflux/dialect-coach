@@ -181,8 +181,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dialogue_is_ordered_and_rejects_missing_or_duplicate_ids() {
+    fn dialogue_fixture() -> (ActivityContext, Vec<Message>) {
         let user = UserState::new(Uuid::new_v4());
         let first = user.create_user_msg(Uuid::new_v4(), "¿Por dónde?");
         let second = Message::agent_message(
@@ -190,12 +189,18 @@ mod tests {
             first.metadata.clone(),
             Some(first.id),
         );
-        let mut context = ActivityContext {
+        let context = ActivityContext {
             branch_id: user.active_branch_id,
             snapshot: ActivitySnapshot::new(definition()),
             activity_message_ids: vec![first.id, second.id],
         };
-        let messages = vec![first.clone(), second.clone()];
+        (context, vec![first, second])
+    }
+
+    #[test]
+    fn dialogue_is_ordered_and_rejects_missing_or_duplicate_ids() {
+        let (mut context, messages) = dialogue_fixture();
+        let first = messages[0].clone();
         assert_eq!(
             context
                 .dialogue(&messages)

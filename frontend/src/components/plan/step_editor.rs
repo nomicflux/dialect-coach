@@ -466,98 +466,122 @@ pub fn step_editor(props: &StepEditorProps) -> Html {
     }
 }
 
+fn input_value(e: Event) -> String {
+    let input: HtmlInputElement = e.target_unchecked_into();
+    input.value()
+}
+
+fn textarea_value(e: Event) -> String {
+    let input: HtmlTextAreaElement = e.target_unchecked_into();
+    input.value()
+}
+
+fn item_edit(
+    index: usize,
+    item: &LearningItem,
+    on_update: &Callback<(usize, LearningItem)>,
+    read: fn(Event) -> String,
+    field: fn(&mut LearningItemType) -> Option<&mut String>,
+) -> Callback<Event> {
+    let (item, on_update) = (item.clone(), on_update.clone());
+    Callback::from(move |e: Event| {
+        let mut new_item = item.clone();
+        if let Some(target) = field(&mut new_item.item) {
+            *target = read(e);
+            on_update.emit((index, new_item));
+        }
+    })
+}
+
+fn translated_word(item: &mut LearningItemType) -> Option<&mut String> {
+    match item {
+        LearningItemType::Translation(t) => Some(&mut t.translated_word),
+        _ => None,
+    }
+}
+
+fn translated_to(item: &mut LearningItemType) -> Option<&mut String> {
+    match item {
+        LearningItemType::Translation(t) => Some(&mut t.translated_to),
+        _ => None,
+    }
+}
+
+fn new_phrase(item: &mut LearningItemType) -> Option<&mut String> {
+    match item {
+        LearningItemType::Explanation(ex) => Some(&mut ex.new_phrase),
+        _ => None,
+    }
+}
+
+fn explanation(item: &mut LearningItemType) -> Option<&mut String> {
+    match item {
+        LearningItemType::Explanation(ex) => Some(&mut ex.explanation),
+        _ => None,
+    }
+}
+
+fn render_translation_editor(
+    index: usize,
+    item: &LearningItem,
+    trans: &Translated,
+    on_update: &Callback<(usize, LearningItem)>,
+    on_delete: Callback<MouseEvent>,
+) -> Html {
+    let on_word_change = item_edit(index, item, on_update, input_value, translated_word);
+    let on_trans_change = item_edit(index, item, on_update, input_value, translated_to);
+
+    html! {
+        <div class="content-block-editor vocab-block">
+            <div class="block-header">
+                <span class="block-type">{"Translation"}</span>
+                <button type="button" class="remove-block-btn" onclick={on_delete}>{"×"}</button>
+            </div>
+            <div class="vocab-inputs">
+                <input type="text" placeholder="Word/Phrase" value={trans.translated_word.clone()} onchange={on_word_change} />
+                <span class="arrow">{"→"}</span>
+                <input type="text" placeholder="Translation" value={trans.translated_to.clone()} onchange={on_trans_change} />
+            </div>
+        </div>
+    }
+}
+
+fn render_explanation_editor(
+    index: usize,
+    item: &LearningItem,
+    expl: &Explained,
+    on_update: &Callback<(usize, LearningItem)>,
+    on_delete: Callback<MouseEvent>,
+) -> Html {
+    let on_phrase_change = item_edit(index, item, on_update, input_value, new_phrase);
+    let on_expl_change = item_edit(index, item, on_update, textarea_value, explanation);
+
+    html! {
+        <div class="content-block-editor grammar-block">
+            <div class="block-header">
+                <span class="block-type">{"Explanation"}</span>
+                <button type="button" class="remove-block-btn" onclick={on_delete}>{"×"}</button>
+            </div>
+            <input class="rule-title-input" type="text" placeholder="Concept (e.g. 'Future Tense')" value={expl.new_phrase.clone()} onchange={on_phrase_change} />
+            <textarea class="rule-desc-input" placeholder="Explanation..." value={expl.explanation.clone()} onchange={on_expl_change}></textarea>
+        </div>
+    }
+}
+
 fn render_content_editor(
     index: usize,
     item: &LearningItem,
     on_update: Callback<(usize, LearningItem)>,
     on_remove: Callback<usize>,
 ) -> Html {
-    let on_delete = {
-        let on_remove = on_remove.clone();
-        Callback::from(move |_| on_remove.emit(index))
-    };
+    let on_delete = Callback::from(move |_| on_remove.emit(index));
 
     match &item.item {
         LearningItemType::Translation(trans) => {
-            let item_clone = item.clone();
-            let on_word_change = {
-                let on_update = on_update.clone();
-                let item_base = item_clone.clone();
-                Callback::from(move |e: Event| {
-                    let mut new_item = item_base.clone();
-                    let input: HtmlInputElement = e.target_unchecked_into();
-                    if let LearningItemType::Translation(t) = &mut new_item.item {
-                        t.translated_word = input.value();
-                        on_update.emit((index, new_item));
-                    }
-                })
-            };
-            let item_clone2 = item.clone();
-            let on_trans_change = {
-                let on_update = on_update.clone();
-                let item_base = item_clone2.clone();
-                Callback::from(move |e: Event| {
-                    let mut new_item = item_base.clone();
-                    let input: HtmlInputElement = e.target_unchecked_into();
-                    if let LearningItemType::Translation(t) = &mut new_item.item {
-                        t.translated_to = input.value();
-                        on_update.emit((index, new_item));
-                    }
-                })
-            };
-
-            html! {
-                <div class="content-block-editor vocab-block">
-                    <div class="block-header">
-                        <span class="block-type">{"Translation"}</span>
-                        <button type="button" class="remove-block-btn" onclick={on_delete}>{"×"}</button>
-                    </div>
-                    <div class="vocab-inputs">
-                        <input type="text" placeholder="Word/Phrase" value={trans.translated_word.clone()} onchange={on_word_change} />
-                        <span class="arrow">{"→"}</span>
-                        <input type="text" placeholder="Translation" value={trans.translated_to.clone()} onchange={on_trans_change} />
-                    </div>
-                </div>
-            }
+            render_translation_editor(index, item, trans, &on_update, on_delete)
         }
         LearningItemType::Explanation(expl) => {
-            let item_clone = item.clone();
-            let on_phrase_change = {
-                let on_update = on_update.clone();
-                let item_base = item_clone.clone();
-                Callback::from(move |e: Event| {
-                    let mut new_item = item_base.clone();
-                    let input: HtmlInputElement = e.target_unchecked_into();
-                    if let LearningItemType::Explanation(ex) = &mut new_item.item {
-                        ex.new_phrase = input.value();
-                        on_update.emit((index, new_item));
-                    }
-                })
-            };
-            let item_clone2 = item.clone();
-            let on_expl_change = {
-                let on_update = on_update.clone();
-                let item_base = item_clone2.clone();
-                Callback::from(move |e: Event| {
-                    let mut new_item = item_base.clone();
-                    let input: HtmlTextAreaElement = e.target_unchecked_into();
-                    if let LearningItemType::Explanation(ex) = &mut new_item.item {
-                        ex.explanation = input.value();
-                        on_update.emit((index, new_item));
-                    }
-                })
-            };
-
-            html! {
-                <div class="content-block-editor grammar-block">
-                    <div class="block-header">
-                        <span class="block-type">{"Explanation"}</span>
-                        <button type="button" class="remove-block-btn" onclick={on_delete}>{"×"}</button>
-                    </div>
-                    <input class="rule-title-input" type="text" placeholder="Concept (e.g. 'Future Tense')" value={expl.new_phrase.clone()} onchange={on_phrase_change} />
-                    <textarea class="rule-desc-input" placeholder="Explanation..." value={expl.explanation.clone()} onchange={on_expl_change}></textarea>
-                </div>
-            }
+            render_explanation_editor(index, item, expl, &on_update, on_delete)
         }
         _ => html! { <div>{"Unsupported Item Type"}</div> },
     }

@@ -82,3 +82,6 @@ log = "0.4"
 gloo-timers = "0.3.0"
 anyhow.workspace = true
 base64 = "0.22"
+
+[lints]
+workspace = true

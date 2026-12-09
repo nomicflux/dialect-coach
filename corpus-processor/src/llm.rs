@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use dialect_coach_shared::config::{LlmConfig, ProviderDriver, ResolvedChannel};
+use dialect_coach_shared::config::{read_config_value, LlmConfig, ProviderDriver, ResolvedChannel};
 use dialect_coach_shared::Dialect;
 use rig::client::completion::CompletionClient;
 use rig::client::Nothing;
@@ -19,10 +19,11 @@ struct CorpusConfigFile {
     llm: LlmConfig,
 }
 
+/// The corpus channel of the configuration at `path`, with its folder's `local.yaml` applied.
 pub fn load_corpus_channel(path: &Path, base_url: Option<&str>) -> Result<ResolvedChannel> {
-    let contents = std::fs::read_to_string(path)
+    let value = read_config_value(path)
         .with_context(|| format!("Cannot read LLM configuration at {}", path.display()))?;
-    let config: CorpusConfigFile = serde_yaml::from_str(&contents)
+    let config: CorpusConfigFile = serde_yaml::from_value(value)
         .with_context(|| format!("Invalid LLM configuration at {}", path.display()))?;
     let channel = config.llm.resolve_channel("corpus")?;
     match base_url {
@@ -91,109 +92,84 @@ fn corpus_extractor<M: CompletionModel>(
     Box::new(builder.build())
 }
 
-pub struct LlmClient {
-    tagger: Tagger,
-    model_name: String,
+fn openai_tagger(
+    channel: &ResolvedChannel,
+    api_key: Option<String>,
+    http_client: ReqwestClient,
+) -> Result<Tagger> {
+    let client = openai::Client::builder()
+        .api_key(api_key.as_deref().context("OpenAI API key is required")?)
+        .base_url(&channel.base_url)
+        .http_client(http_client)
+        .build()?;
+    let (reasoning_budget, params) = match &channel.reasoning {
+        Some(reasoning) => (
+            u64::from(reasoning.budget),
+            Some(json!({"reasoning": {"effort": reasoning.effort}})),
+        ),
+        None => (0, None),
+    };
+    Ok(Tagger::OpenAi(corpus_extractor(
+        client.completion_model(&channel.model),
+        ENRICHMENT_OUTPUT_TOKENS + reasoning_budget,
+        params,
+    )))
 }
 
-impl LlmClient {
-    pub fn new(
-        channel: &ResolvedChannel,
-        read_env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self> {
-        let api_key = channel.api_key(read_env)?;
-        let http_client = match channel.request_timeout {
-            Some(timeout) => ReqwestClient::builder().timeout(timeout).build()?,
-            None => ReqwestClient::default(),
-        };
+fn anthropic_tagger(
+    channel: &ResolvedChannel,
+    api_key: Option<String>,
+    http_client: ReqwestClient,
+) -> Result<Tagger> {
+    let client = anthropic::Client::builder()
+        .api_key(
+            api_key
+                .as_deref()
+                .context("Anthropic API key is required")?,
+        )
+        .base_url(&channel.base_url)
+        .http_client(http_client)
+        .build()?;
+    Ok(Tagger::Anthropic(corpus_extractor(
+        client.completion_model(&channel.model),
+        ENRICHMENT_OUTPUT_TOKENS,
+        None,
+    )))
+}
 
-        let tagger = match channel.driver {
-            ProviderDriver::OpenAi => {
-                let client = openai::Client::builder()
-                    .api_key(api_key.as_deref().context("OpenAI API key is required")?)
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                let (reasoning_budget, params) = match &channel.reasoning {
-                    Some(reasoning) => (
-                        u64::from(reasoning.budget),
-                        Some(json!({"reasoning": {"effort": reasoning.effort}})),
-                    ),
-                    None => (0, None),
-                };
-                Tagger::OpenAi(corpus_extractor(
-                    client.completion_model(&channel.model),
-                    ENRICHMENT_OUTPUT_TOKENS + reasoning_budget,
-                    params,
-                ))
-            }
-            ProviderDriver::Anthropic => {
-                let client = anthropic::Client::builder()
-                    .api_key(
-                        api_key
-                            .as_deref()
-                            .context("Anthropic API key is required")?,
-                    )
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                Tagger::Anthropic(corpus_extractor(
-                    client.completion_model(&channel.model),
-                    ENRICHMENT_OUTPUT_TOKENS,
-                    None,
-                ))
-            }
-            ProviderDriver::Ollama => {
-                let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
-                let client = ollama::Client::builder()
-                    .api_key(api_key)
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                let mut params = json!({"temperature": 0.0});
-                if let Some(think) = channel.think {
-                    params["think"] = json!(think);
-                }
-                if let Some(use_mmap) = channel.use_mmap {
-                    params["use_mmap"] = json!(use_mmap);
-                }
-                Tagger::Ollama(corpus_extractor(
-                    client.completion_model(&channel.model),
-                    ENRICHMENT_OUTPUT_TOKENS,
-                    Some(params),
-                ))
-            }
-        };
+fn ollama_tagger(
+    channel: &ResolvedChannel,
+    api_key: Option<String>,
+    http_client: ReqwestClient,
+) -> Result<Tagger> {
+    let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
+    let client = ollama::Client::builder()
+        .api_key(api_key)
+        .base_url(&channel.base_url)
+        .http_client(http_client)
+        .build()?;
+    Ok(Tagger::Ollama(corpus_extractor(
+        client.completion_model(&channel.model),
+        ENRICHMENT_OUTPUT_TOKENS,
+        Some(ollama_params(channel)),
+    )))
+}
 
-        Ok(Self {
-            tagger,
-            model_name: channel.model.clone(),
-        })
+/// Deterministic sampling, plus the channel's think and use_mmap settings when given.
+fn ollama_params(channel: &ResolvedChannel) -> Value {
+    let mut params = json!({"temperature": 0.0});
+    if let Some(think) = channel.think {
+        params["think"] = json!(think);
     }
-
-    async fn extract(&self, prompt: &str) -> Result<EnrichedData> {
-        let result = match &self.tagger {
-            Tagger::OpenAi(extractor) => extractor.extract(prompt).await,
-            Tagger::Anthropic(extractor) => extractor.extract(prompt).await,
-            Tagger::Ollama(extractor) => extractor.extract(prompt).await,
-        };
-        Ok(result?)
+    if let Some(use_mmap) = channel.use_mmap {
+        params["use_mmap"] = json!(use_mmap);
     }
+    params
+}
 
-    pub async fn enrich_chunk(
-        &self,
-        text_chunk: &str,
-        dialect: Dialect,
-    ) -> Result<Option<EnrichedData>> {
-        let language_name = dialect.language().name();
-        let dialect_name = dialect.name();
-        let dialect_id = dialect.id();
-
-        let t_start = std::time::Instant::now();
-        println!("  >> [LLM] Preparing request...");
-
-        let prompt = format!(
-            r#"Role: You are an expert linguist specializing in {language_name}. The target dialect is {dialect_name} ({dialect_id}).
+/// The tagging instructions. `{language_name}`, `{dialect_name}`, `{dialect_id}` and
+/// `{text_chunk}` are filled in by `enrichment_prompt`.
+const ENRICHMENT_PROMPT: &str = r#"Role: You are an expert linguist specializing in {language_name}. The target dialect is {dialect_name} ({dialect_id}).
 Task: Analyze the provided text chunk for a RAG retrieval system.
 
 1. Context Triggers: Generate 3 distinct conversational turns in {dialect_name} that would ELICIT this text as a response.
@@ -221,48 +197,77 @@ Task: Analyze the provided text chunk for a RAG retrieval system.
    - Classify Formality, Intent, Emotion, Topics.
 
 Input Text: "{text_chunk}"
-"#,
-        );
+"#;
+
+/// The chunk goes in last, so text inside it is never read as a placeholder.
+fn enrichment_prompt(text_chunk: &str, dialect: Dialect) -> String {
+    ENRICHMENT_PROMPT
+        .replace("{language_name}", dialect.language().name())
+        .replace("{dialect_name}", dialect.name())
+        .replace("{dialect_id}", dialect.id())
+        .replace("{text_chunk}", text_chunk)
+}
+
+fn normalized(mut result: EnrichedData) -> EnrichedData {
+    // Sort keywords alphabetically for deterministic lookups (Unicode order)
+    result.keywords.sort();
+    // Lowercase topics for consistency
+    result.topics = result
+        .topics
+        .into_iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+    result
+}
+
+pub struct LlmClient {
+    tagger: Tagger,
+    model_name: String,
+}
+
+impl LlmClient {
+    pub fn new(
+        channel: &ResolvedChannel,
+        read_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
+        let api_key = channel.api_key(read_env)?;
+        let http_client = match channel.request_timeout {
+            Some(timeout) => ReqwestClient::builder().timeout(timeout).build()?,
+            None => ReqwestClient::default(),
+        };
+        let tagger = match channel.driver {
+            ProviderDriver::OpenAi => openai_tagger(channel, api_key, http_client)?,
+            ProviderDriver::Anthropic => anthropic_tagger(channel, api_key, http_client)?,
+            ProviderDriver::Ollama => ollama_tagger(channel, api_key, http_client)?,
+        };
+        Ok(Self {
+            tagger,
+            model_name: channel.model.clone(),
+        })
+    }
+
+    async fn extract(&self, prompt: &str) -> Result<EnrichedData> {
+        let result = match &self.tagger {
+            Tagger::OpenAi(extractor) => extractor.extract(prompt).await,
+            Tagger::Anthropic(extractor) => extractor.extract(prompt).await,
+            Tagger::Ollama(extractor) => extractor.extract(prompt).await,
+        };
+        Ok(result?)
+    }
+
+    pub async fn enrich_chunk(
+        &self,
+        text_chunk: &str,
+        dialect: Dialect,
+    ) -> Result<Option<EnrichedData>> {
+        let t_start = std::time::Instant::now();
+        println!("  >> [LLM] Preparing request...");
+        let prompt = enrichment_prompt(text_chunk, dialect);
         println!(
             "  >> [LLM] Prompt prepared in {:.2}ms",
             t_start.elapsed().as_millis()
         );
-
-        println!(
-            "  >> [LLM] Sending request to '{}' (Prompt len: {} chars)...",
-            self.model_name,
-            prompt.len()
-        );
-        let t_exec = std::time::Instant::now();
-
-        let mut result = match self.extract(&prompt).await {
-            Ok(data) => {
-                println!(
-                    "  >> [LLM] Network/Gen Success in {:.2}s. (Safe: {}, Target: {})",
-                    t_exec.elapsed().as_secs_f64(),
-                    data.is_safe,
-                    data.is_target_dialect
-                );
-                data
-            }
-            Err(e) => {
-                println!(
-                    "  >> [LLM] Network/Gen FAILED in {:.2}s: {}",
-                    t_exec.elapsed().as_secs_f64(),
-                    e
-                );
-                return Err(e);
-            }
-        };
-
-        // Sort keywords alphabetically for deterministic lookups (Unicode order)
-        result.keywords.sort();
-        // Lowercase topics for consistency
-        result.topics = result
-            .topics
-            .into_iter()
-            .map(|t| t.to_lowercase())
-            .collect();
+        let result = normalized(self.timed_extract(&prompt).await?);
 
         // Filtration Logic
         if !result.is_safe || !result.is_target_dialect {
@@ -270,5 +275,65 @@ Input Text: "{text_chunk}"
         }
 
         Ok(Some(result))
+    }
+
+    /// Extracts the prompt's data, reporting how long the request took.
+    async fn timed_extract(&self, prompt: &str) -> Result<EnrichedData> {
+        println!(
+            "  >> [LLM] Sending request to '{}' (Prompt len: {} chars)...",
+            self.model_name,
+            prompt.len()
+        );
+        let t_exec = std::time::Instant::now();
+        let result = self.extract(prompt).await;
+        let seconds = t_exec.elapsed().as_secs_f64();
+        match &result {
+            Ok(data) => println!(
+                "  >> [LLM] Network/Gen Success in {:.2}s. (Safe: {}, Target: {})",
+                seconds, data.is_safe, data.is_target_dialect
+            ),
+            Err(e) => println!("  >> [LLM] Network/Gen FAILED in {:.2}s: {}", seconds, e),
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(keywords: &[&str], topics: &[&str]) -> EnrichedData {
+        EnrichedData {
+            formality: None,
+            intent: None,
+            emotion: None,
+            topics: topics.iter().map(|t| t.to_string()).collect(),
+            context_triggers: vec![],
+            keywords: keywords.iter().map(|k| k.to_string()).collect(),
+            is_safe: true,
+            is_target_dialect: true,
+        }
+    }
+
+    #[test]
+    fn prompt_names_the_dialect_and_keeps_the_chunk_verbatim() {
+        let prompt = enrichment_prompt("che {dialect_name}", Dialect::SpanishArgentinian);
+        let dialect = Dialect::SpanishArgentinian;
+        let role = format!(
+            "specializing in {}. The target dialect is {} ({}).",
+            dialect.language().name(),
+            dialect.name(),
+            dialect.id()
+        );
+        assert!(prompt.contains(&role));
+        assert!(prompt.ends_with("Input Text: \"che {dialect_name}\"\n"));
+        assert!(!prompt.contains("{language_name}"));
+    }
+
+    #[test]
+    fn normalized_sorts_keywords_and_lowercases_topics() {
+        let result = normalized(data(&["zebra", "apple"], &["Travel"]));
+        assert_eq!(result.keywords, ["apple", "zebra"]);
+        assert_eq!(result.topics, ["travel"]);
     }
 }

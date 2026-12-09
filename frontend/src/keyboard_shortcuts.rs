@@ -34,52 +34,23 @@ impl KeyBinding {
 }
 
 pub fn default_shortcuts() -> HashMap<ShortcutAction, KeyBinding> {
-    let mut map = HashMap::new();
-    map.insert(
-        ShortcutAction::ToggleDrawer,
-        KeyBinding::with_ctrl_shift("BracketLeft"),
-    );
-    map.insert(
-        ShortcutAction::ToggleLearningPanel,
-        KeyBinding::with_ctrl_shift("BracketRight"),
-    );
-    map.insert(
-        ShortcutAction::TogglePracticeSettings,
-        KeyBinding::with_ctrl_shift("KeyP"),
-    );
-    map.insert(
-        ShortcutAction::ToggleAutoSpeak,
-        KeyBinding::with_ctrl_shift("KeyA"),
-    );
-    map.insert(
-        ShortcutAction::ReplayLastMessage,
-        KeyBinding::with_ctrl_shift("KeyR"),
-    );
-    map.insert(
-        ShortcutAction::CycleDialect,
-        KeyBinding::with_ctrl_shift("KeyD"),
-    );
-    map.insert(
-        ShortcutAction::CycleTeachingMode,
-        KeyBinding::with_ctrl_shift("KeyT"),
-    );
-    map.insert(
-        ShortcutAction::CycleFormality,
-        KeyBinding::with_ctrl_shift("KeyF"),
-    );
-    map.insert(
-        ShortcutAction::FocusGoalInput,
-        KeyBinding::with_ctrl_shift("KeyG"),
-    );
-    map.insert(
-        ShortcutAction::FocusChatInput,
-        KeyBinding::with_ctrl_shift("KeyC"),
-    );
-    map.insert(
-        ShortcutAction::OpenUsage,
-        KeyBinding::with_ctrl_shift("KeyU"),
-    );
-    map
+    use ShortcutAction::*;
+    [
+        (ToggleDrawer, "BracketLeft"),
+        (ToggleLearningPanel, "BracketRight"),
+        (TogglePracticeSettings, "KeyP"),
+        (ToggleAutoSpeak, "KeyA"),
+        (ReplayLastMessage, "KeyR"),
+        (CycleDialect, "KeyD"),
+        (CycleTeachingMode, "KeyT"),
+        (CycleFormality, "KeyF"),
+        (FocusGoalInput, "KeyG"),
+        (FocusChatInput, "KeyC"),
+        (OpenUsage, "KeyU"),
+    ]
+    .into_iter()
+    .map(|(action, code)| (action, KeyBinding::with_ctrl_shift(code)))
+    .collect()
 }
 
 pub fn matches_binding(event: &KeyboardEvent, binding: &KeyBinding) -> bool {
@@ -159,34 +130,26 @@ mod tests {
         );
     }
 
+    fn code_of(shortcuts: &HashMap<ShortcutAction, KeyBinding>, action: ShortcutAction) -> &str {
+        &shortcuts.get(&action).unwrap().code
+    }
+
     #[test]
     fn test_default_shortcuts_uses_correct_keys() {
         let shortcuts = default_shortcuts();
         assert_eq!(
-            shortcuts.get(&ShortcutAction::ToggleDrawer).unwrap().code,
+            code_of(&shortcuts, ShortcutAction::ToggleDrawer),
             "BracketLeft"
         );
         assert_eq!(
-            shortcuts
-                .get(&ShortcutAction::ToggleLearningPanel)
-                .unwrap()
-                .code,
+            code_of(&shortcuts, ShortcutAction::ToggleLearningPanel),
             "BracketRight"
         );
         assert_eq!(
-            shortcuts
-                .get(&ShortcutAction::TogglePracticeSettings)
-                .unwrap()
-                .code,
+            code_of(&shortcuts, ShortcutAction::TogglePracticeSettings),
             "KeyP"
         );
-        assert_eq!(
-            shortcuts
-                .get(&ShortcutAction::ToggleAutoSpeak)
-                .unwrap()
-                .code,
-            "KeyA"
-        );
+        assert_eq!(code_of(&shortcuts, ShortcutAction::ToggleAutoSpeak), "KeyA");
     }
 
     #[test]

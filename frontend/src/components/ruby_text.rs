@@ -5,6 +5,15 @@ pub enum TextSegment {
     Ruby { base: String, reading: String },
 }
 
+fn parse_ruby_at(text: &str, abs_start: usize) -> Option<(TextSegment, usize)> {
+    let abs_rt_start = abs_start + text[abs_start..].find("<rt>")?;
+    let base = text[abs_start + 6..abs_rt_start].to_string();
+    let abs_rt_end = abs_rt_start + text[abs_rt_start..].find("</rt>")?;
+    let reading = text[abs_rt_start + 4..abs_rt_end].to_string();
+    let abs_ruby_end = abs_rt_end + text[abs_rt_end..].find("</ruby>")?;
+    Some((TextSegment::Ruby { base, reading }, abs_ruby_end + 7)) // Skip past </ruby>
+}
+
 pub fn parse_ruby_text(text: &str) -> Vec<TextSegment> {
     let mut segments = Vec::new();
     let mut current_pos = 0;
@@ -15,27 +24,11 @@ pub fn parse_ruby_text(text: &str) -> Vec<TextSegment> {
             segments.push(TextSegment::Plain(text[current_pos..abs_start].to_string()));
         }
 
-        if let Some(rt_start) = text[abs_start..].find("<rt>") {
-            let abs_rt_start = abs_start + rt_start;
-            let base = text[abs_start + 6..abs_rt_start].to_string();
-
-            if let Some(rt_end) = text[abs_rt_start..].find("</rt>") {
-                let abs_rt_end = abs_rt_start + rt_end;
-                let reading = text[abs_rt_start + 4..abs_rt_end].to_string();
-
-                if let Some(ruby_end) = text[abs_rt_end..].find("</ruby>") {
-                    let abs_ruby_end = abs_rt_end + ruby_end;
-                    segments.push(TextSegment::Ruby { base, reading });
-                    current_pos = abs_ruby_end + 7; // Skip past </ruby>
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        } else {
+        let Some((segment, next_pos)) = parse_ruby_at(text, abs_start) else {
             break;
-        }
+        };
+        segments.push(segment);
+        current_pos = next_pos;
     }
 
     if current_pos < text.len() {

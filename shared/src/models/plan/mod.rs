@@ -151,30 +151,24 @@ impl PlanStep {
 mod tests {
     use super::*;
 
+    fn learning_step(number: usize) -> PlanStep {
+        PlanStep::new(
+            number,
+            format!("Step {number}"),
+            StepType::Learning {
+                content: PlanContent::default(),
+            },
+            "Instructions".to_string(),
+        )
+    }
+
     #[test]
     fn test_plan_lifecycle() {
-        let step1 = PlanStep::new(
-            1,
-            "Step 1".to_string(),
-            StepType::Learning {
-                content: PlanContent::default(),
-            },
-            "Instructions".to_string(),
-        );
-        let step2 = PlanStep::new(
-            2,
-            "Step 2".to_string(),
-            StepType::Learning {
-                content: PlanContent::default(),
-            },
-            "Instructions".to_string(),
-        );
-
         let mut plan = LanguagePlan::new(
             "Test Plan".to_string(),
             Dialect::SpanishMexican,
             None,
-            vec![step1, step2],
+            vec![learning_step(1), learning_step(2)],
         );
 
         assert_eq!(plan.status, PlanStatus::NotStarted);

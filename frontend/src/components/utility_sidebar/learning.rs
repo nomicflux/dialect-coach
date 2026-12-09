@@ -170,52 +170,39 @@ fn is_form_partial(selected_type: Option<&String>, fields: &FormFields) -> bool 
     }
 }
 
+fn mistake_action(fields: &FormFields) -> LearningAction {
+    let item = create_mistake_from_form(&fields.mistake, &fields.correction, &fields.category);
+    LearningAction::AddItems(vec![(item, 0)], vec![], vec![], vec![])
+}
+
+fn explanation_action(fields: &FormFields) -> LearningAction {
+    let item = create_explanation_from_form(&fields.phrase, &fields.explanation);
+    LearningAction::AddItems(vec![], vec![(item, 0)], vec![], vec![])
+}
+
+fn translation_action(fields: &FormFields) -> LearningAction {
+    let item = create_translation_from_form(&fields.word, &fields.translation, &fields.context);
+    LearningAction::AddItems(vec![], vec![], vec![(item, 0)], vec![])
+}
+
+fn exploration_action(fields: &FormFields) -> LearningAction {
+    let item = create_exploration_from_form(&fields.point, &fields.instructions);
+    LearningAction::AddItems(vec![], vec![], vec![], vec![(item, 0)])
+}
+
 fn dispatch_learning_item(
     selected_type: Option<&String>,
     fields: &FormFields,
     dispatch: &Callback<UserDomainAction>,
 ) {
-    match selected_type.map(|s| s.as_str()) {
-        Some("Mistake") => {
-            let item =
-                create_mistake_from_form(&fields.mistake, &fields.correction, &fields.category);
-            dispatch.emit(UserDomainAction::Learning(LearningAction::AddItems(
-                vec![(item, 0)],
-                vec![],
-                vec![],
-                vec![],
-            )));
-        }
-        Some("Explanation") => {
-            let item = create_explanation_from_form(&fields.phrase, &fields.explanation);
-            dispatch.emit(UserDomainAction::Learning(LearningAction::AddItems(
-                vec![],
-                vec![(item, 0)],
-                vec![],
-                vec![],
-            )));
-        }
-        Some("Translation") => {
-            let item =
-                create_translation_from_form(&fields.word, &fields.translation, &fields.context);
-            dispatch.emit(UserDomainAction::Learning(LearningAction::AddItems(
-                vec![],
-                vec![],
-                vec![(item, 0)],
-                vec![],
-            )));
-        }
-        Some("Exploration") => {
-            let item = create_exploration_from_form(&fields.point, &fields.instructions);
-            dispatch.emit(UserDomainAction::Learning(LearningAction::AddItems(
-                vec![],
-                vec![],
-                vec![],
-                vec![(item, 0)],
-            )));
-        }
-        _ => {}
-    }
+    let action = match selected_type.map(|s| s.as_str()) {
+        Some("Mistake") => mistake_action(fields),
+        Some("Explanation") => explanation_action(fields),
+        Some("Translation") => translation_action(fields),
+        Some("Exploration") => exploration_action(fields),
+        _ => return,
+    };
+    dispatch.emit(UserDomainAction::Learning(action));
 }
 
 struct ClearStates {
@@ -410,67 +397,81 @@ struct FormRenderProps<'a> {
     on_cancel: Callback<()>,
 }
 
+fn render_form_fields(selected_type: Option<&str>, fields: &FormFields) -> Html {
+    match selected_type {
+        Some("Mistake") => render_mistake_fields(
+            fields.mistake.clone(),
+            fields.correction.clone(),
+            fields.category.clone(),
+        ),
+        Some("Explanation") => {
+            render_explanation_fields(fields.phrase.clone(), fields.explanation.clone())
+        }
+        Some("Translation") => render_translation_fields(
+            fields.word.clone(),
+            fields.translation.clone(),
+            fields.context.clone(),
+        ),
+        Some("Exploration") => {
+            render_exploration_fields(fields.point.clone(), fields.instructions.clone())
+        }
+        _ => html! {},
+    }
+}
+
+fn render_no_dialect_message() -> Html {
+    html! {
+        <div class="add-learning-item-form">
+            <p class="empty-message">
+                {"Send a message to start practicing before adding items"}
+            </p>
+        </div>
+    }
+}
+
+fn render_collapsed_add_form(form_expanded: &UseStateHandle<bool>) -> Html {
+    let form_expanded = form_expanded.clone();
+    html! {
+        <div class="add-learning-item-form">
+            <button
+                class="save-learning-item-button"
+                onclick={Callback::from(move |_| form_expanded.set(true))}
+            >
+                {"+ Add Learning Item"}
+            </button>
+        </div>
+    }
+}
+
+fn render_form_header(form_expanded: &UseStateHandle<bool>) -> Html {
+    let form_expanded = form_expanded.clone();
+    html! {
+        <div class="form-buttons">
+            <h4 class="section-title">{"Add Learning Item"}</h4>
+            <button
+                class="cancel-learning-item-button"
+                onclick={Callback::from(move |_| form_expanded.set(false))}
+            >
+                {"−"}
+            </button>
+        </div>
+    }
+}
+
 fn render_add_item_form(p: FormRenderProps) -> Html {
     if !has_active_dialect(p.branch_dialect) {
-        return html! {
-            <div class="add-learning-item-form">
-                <p class="empty-message">
-                    {"Send a message to start practicing before adding items"}
-                </p>
-            </div>
-        };
+        return render_no_dialect_message();
     }
 
     if !**p.form_expanded {
-        return html! {
-            <div class="add-learning-item-form">
-                <button
-                    class="save-learning-item-button"
-                    onclick={{
-                        let form_expanded = p.form_expanded.clone();
-                        Callback::from(move |_| form_expanded.set(true))
-                    }}
-                >
-                    {"+ Add Learning Item"}
-                </button>
-            </div>
-        };
+        return render_collapsed_add_form(p.form_expanded);
     }
-    let field_html = match p.selected_type.as_ref().map(|s| s.as_str()) {
-        Some("Mistake") => render_mistake_fields(
-            p.fields.mistake.clone(),
-            p.fields.correction.clone(),
-            p.fields.category.clone(),
-        ),
-        Some("Explanation") => {
-            render_explanation_fields(p.fields.phrase.clone(), p.fields.explanation.clone())
-        }
-        Some("Translation") => render_translation_fields(
-            p.fields.word.clone(),
-            p.fields.translation.clone(),
-            p.fields.context.clone(),
-        ),
-        Some("Exploration") => {
-            render_exploration_fields(p.fields.point.clone(), p.fields.instructions.clone())
-        }
-        _ => html! {},
-    };
+    let field_html = render_form_fields(p.selected_type.as_ref().map(|s| s.as_str()), p.fields);
     let save_enabled = is_form_valid(p.selected_type.as_ref(), p.fields);
     let enrich_enabled = is_form_partial(p.selected_type.as_ref(), p.fields);
     html! {
         <div class="add-learning-item-form">
-            <div class="form-buttons">
-                <h4 class="section-title">{"Add Learning Item"}</h4>
-                <button
-                    class="cancel-learning-item-button"
-                    onclick={{
-                        let form_expanded = p.form_expanded.clone();
-                        Callback::from(move |_| form_expanded.set(false))
-                    }}
-                >
-                    {"−"}
-                </button>
-            </div>
+            {render_form_header(p.form_expanded)}
             {render_type_selector(p.selected_type.clone())}
             {field_html}
             {render_save_cancel_buttons(save_enabled, enrich_enabled, p.enriching, p.on_save, p.on_enrich, p.on_cancel)}
@@ -536,6 +537,20 @@ fn populate_fields(enriched_item: serde_json::Value, states: &FieldStates) {
     }
 }
 
+fn render_subgroup(title: &str, items: Vec<&LearningItem>, on_delete: &Callback<Uuid>) -> Html {
+    if items.is_empty() {
+        return html! {};
+    }
+    html! {
+        <div class="learning-subgroup">
+            <h5 class="subgroup-title">{title}</h5>
+            <ul class="learning-items">
+                {for items.into_iter().map(|item| render_learning_item(item, on_delete.clone()))}
+            </ul>
+        </div>
+    }
+}
+
 fn render_still_learning_grouped(
     still_learning: Vec<&LearningItem>,
     on_delete: Callback<Uuid>,
@@ -558,38 +573,10 @@ fn render_still_learning_grouped(
     html! {
         <div class="learning-section">
             <h4 class="section-title">{"Still Learning"}</h4>
-            if !mistakes.is_empty() {
-                <div class="learning-subgroup">
-                    <h5 class="subgroup-title">{"🛠️ Fixes"}</h5>
-                    <ul class="learning-items">
-                        {for mistakes.into_iter().map(|item| render_learning_item(item, on_delete.clone()))}
-                    </ul>
-                </div>
-            }
-            if !phrases.is_empty() {
-                <div class="learning-subgroup">
-                    <h5 class="subgroup-title">{"💡 Phrases"}</h5>
-                    <ul class="learning-items">
-                        {for phrases.into_iter().map(|item| render_learning_item(item, on_delete.clone()))}
-                    </ul>
-                </div>
-            }
-            if !vocab.is_empty() {
-                <div class="learning-subgroup">
-                    <h5 class="subgroup-title">{"🌐 Vocabulary"}</h5>
-                    <ul class="learning-items">
-                        {for vocab.into_iter().map(|item| render_learning_item(item, on_delete.clone()))}
-                    </ul>
-                </div>
-            }
-            if !explorations.is_empty() {
-                <div class="learning-subgroup">
-                    <h5 class="subgroup-title">{"🎯 Exploration"}</h5>
-                    <ul class="learning-items">
-                        {for explorations.into_iter().map(|item| render_learning_item(item, on_delete.clone()))}
-                    </ul>
-                </div>
-            }
+            {render_subgroup("🛠️ Fixes", mistakes, &on_delete)}
+            {render_subgroup("💡 Phrases", phrases, &on_delete)}
+            {render_subgroup("🌐 Vocabulary", vocab, &on_delete)}
+            {render_subgroup("🎯 Exploration", explorations, &on_delete)}
         </div>
     }
 }

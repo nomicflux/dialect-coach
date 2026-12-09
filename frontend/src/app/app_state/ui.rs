@@ -88,172 +88,216 @@ pub struct UIState {
     pub flashed_items: Vec<LearningItem>,
 }
 
+fn push_capped<T>(queue: &mut VecDeque<T>, item: T) {
+    queue.push_back(item);
+    if queue.len() > 10 {
+        queue.pop_front();
+    }
+}
+
 impl UIState {
     pub fn apply_action(&self, action: UIStateAction) -> Self {
+        use UIStateAction as A;
         let mut next = self.clone();
         match action {
-            UIStateAction::SelectBranch(id) => {
-                if next.selected_branch != Some(id) {
-                    next.selected_branch = Some(id);
-                    next.flashed_items.clear();
-                    next.reply_effect = None;
-                    if next.activity_editor.is_some() || next.activity_creation.is_some() {
-                        next.activity_editor = None;
-                        next.activity_creation = None;
-                        next.drawer_open = false;
-                    }
-                    for activity in next.activities.values_mut() {
-                        activity.expanded = false;
-                        activity.initial_preview = false;
-                    }
-                }
+            a @ (A::ActivityBusy(..) | A::ActivityFinished(..)) => next.activity_run(a),
+            a @ (A::ActivityDescription(..) | A::ActivityAttempted(..)) => next.activity_run(a),
+            a @ (A::ActivityExpanded(..) | A::ActivityOpeningTaken(..)) => next.activity_view(a),
+            a @ (A::ActivityRetryCheck(..) | A::ActivitySent(..)) => next.activity_view(a),
+            a @ (A::SelectBranch(..) | A::ActivityCreate(..)) => next.activity_form(a),
+            a @ (A::ActivityInstalled(..) | A::ActivityEnded(..)) => next.activity_form(a),
+            a @ (A::ActivityEditor(..) | A::ReplyEffects(..)) => next.activity_form(a),
+            a @ (A::ClearReplyEffect | A::ClearActivityFocus | A::OpenPanel) => next.panel(a),
+            a @ (A::ClosePanel | A::PushTranslatingButton(..) | A::ToggleDrawer) => next.panel(a),
+            a @ (A::ClearTranslatingButton | A::OpenLearningPanel) => next.panel(a),
+            a @ (A::CloseLearningPanel | A::SetDrawerOpen(..)) => next.panel(a),
+            a @ (A::ToggleLearningPanel | A::ShowUserCreationPage) => next.panel(a),
+            a @ (A::HideUserCreationPage | A::SetSignInLoading(..)) => next.panel(a),
+            a @ (A::PushDeletedLearningItem(..) | A::PopDeletedLearningItem) => next.history(a),
+            a @ (A::PushDeletedMessage(..) | A::PopDeletedMessage) => next.history(a),
+            a @ (A::SetExplainLoading { .. } | A::ClearExplainLoading { .. }) => next.history(a),
+            a @ (A::SetTranslateLoading { .. } | A::ClearTranslateLoading { .. }) => {
+                next.history(a)
             }
+            a @ (A::QueueFlashItems(..) | A::DismissFlashItem(..)) => next.history(a),
+        }
+        next
+    }
+
+    fn activity(&mut self, id: Uuid) -> &mut ActivityUi {
+        self.activities.entry(id).or_default()
+    }
+
+    fn select_branch(&mut self, id: Uuid) {
+        if self.selected_branch == Some(id) {
+            return;
+        }
+        self.selected_branch = Some(id);
+        self.flashed_items.clear();
+        self.reply_effect = None;
+        if self.activity_editor.is_some() || self.activity_creation.is_some() {
+            self.activity_editor = None;
+            self.activity_creation = None;
+            self.drawer_open = false;
+        }
+        for activity in self.activities.values_mut() {
+            activity.expanded = false;
+            activity.initial_preview = false;
+        }
+    }
+
+    fn activity_installed(&mut self, id: Uuid, activity_id: Uuid) {
+        if self.activity_creation == Some(id) {
+            self.activity_creation = None;
+            self.drawer_open = false;
+        }
+        let selected = self.selected_branch == Some(id);
+        let state = self.activity(id);
+        state.pending_open = Some(activity_id);
+        if selected {
+            state.expanded = true;
+            state.initial_preview = true;
+        }
+    }
+
+    fn activity_ended(&mut self, id: Uuid) {
+        self.focus_activity_start = self.selected_branch == Some(id);
+        let state = self.activity(id);
+        state.expanded = false;
+        state.error = None;
+        state.pending_open = None;
+        if self.activity_editor.is_some_and(|(branch, _)| branch == id) {
+            self.activity_editor = None;
+            self.drawer_open = false;
+        }
+    }
+
+    fn set_drawer(&mut self, open: bool) {
+        self.drawer_open = open;
+        self.activity_editor = None;
+        self.activity_creation = None;
+    }
+
+    fn activity_run(&mut self, action: UIStateAction) {
+        match action {
             UIStateAction::ActivityBusy(id, operation) => {
-                let state = next.activities.entry(id).or_default();
+                let state = self.activity(id);
                 state.busy = Some(operation);
                 state.error = None;
             }
             UIStateAction::ActivityFinished(id, error) => {
-                let state = next.activities.entry(id).or_default();
+                let state = self.activity(id);
                 state.busy = None;
                 state.error = error;
             }
-            UIStateAction::ActivityDescription(id, text) => {
-                next.activities.entry(id).or_default().description = text
-            }
-            UIStateAction::ActivityCreate(id) => {
-                next.activity_creation = Some(id);
-                next.activity_editor = None;
-                next.drawer_open = true;
-            }
-            UIStateAction::ActivityExpanded(id, open) => {
-                let state = next.activities.entry(id).or_default();
-                state.expanded = open;
-                state.initial_preview = false;
-            }
-            UIStateAction::ActivityInstalled(id, activity_id) => {
-                if next.activity_creation == Some(id) {
-                    next.activity_creation = None;
-                    next.drawer_open = false;
-                }
-                let state = next.activities.entry(id).or_default();
-                state.pending_open = Some(activity_id);
-                if next.selected_branch == Some(id) {
-                    state.expanded = true;
-                    state.initial_preview = true;
-                }
-            }
-            UIStateAction::ActivityOpeningTaken(id) => {
-                next.activities.entry(id).or_default().pending_open = None
-            }
+            UIStateAction::ActivityDescription(id, text) => self.activity(id).description = text,
             UIStateAction::ActivityAttempted(id, snapshot, user) => {
-                let state = next.activities.entry(id).or_default();
+                let state = self.activity(id);
                 state.attempted = Some((snapshot, user));
                 state.force_check = false;
             }
+            _ => unreachable!(),
+        }
+    }
+
+    fn activity_view(&mut self, action: UIStateAction) {
+        match action {
+            UIStateAction::ActivityExpanded(id, open) => {
+                let state = self.activity(id);
+                state.expanded = open;
+                state.initial_preview = false;
+            }
+            UIStateAction::ActivityOpeningTaken(id) => self.activity(id).pending_open = None,
             UIStateAction::ActivityRetryCheck(id) => {
-                let state = next.activities.entry(id).or_default();
+                let state = self.activity(id);
                 state.attempted = None;
                 state.error = None;
                 state.force_check = true;
             }
             UIStateAction::ActivitySent(id) => {
-                let state = next.activities.entry(id).or_default();
+                let state = self.activity(id);
                 if state.initial_preview {
                     state.expanded = false;
                     state.initial_preview = false;
                 }
             }
-            UIStateAction::ActivityEnded(id) => {
-                next.focus_activity_start = next.selected_branch == Some(id);
-                let state = next.activities.entry(id).or_default();
-                state.expanded = false;
-                state.error = None;
-                state.pending_open = None;
-                if next.activity_editor.is_some_and(|(branch, _)| branch == id) {
-                    next.activity_editor = None;
-                    next.drawer_open = false;
-                }
+            _ => unreachable!(),
+        }
+    }
+
+    fn activity_form(&mut self, action: UIStateAction) {
+        match action {
+            UIStateAction::SelectBranch(id) => self.select_branch(id),
+            UIStateAction::ActivityCreate(id) => {
+                self.activity_creation = Some(id);
+                self.activity_editor = None;
+                self.drawer_open = true;
             }
+            UIStateAction::ActivityInstalled(id, activity_id) => {
+                self.activity_installed(id, activity_id)
+            }
+            UIStateAction::ActivityEnded(id) => self.activity_ended(id),
             UIStateAction::ActivityEditor(branch, activity) => {
-                next.activity_creation = None;
-                next.activity_editor = Some((branch, activity));
-                next.drawer_open = true;
+                self.activity_creation = None;
+                self.activity_editor = Some((branch, activity));
+                self.drawer_open = true;
             }
             UIStateAction::ReplyEffects(branch, message, items) => {
-                if next.selected_branch == Some(branch) {
-                    next.reply_effect = Some(message);
-                    next.flashed_items.extend(items);
+                if self.selected_branch == Some(branch) {
+                    self.reply_effect = Some(message);
+                    self.flashed_items.extend(items);
                 }
             }
-            UIStateAction::ClearReplyEffect => next.reply_effect = None,
-            UIStateAction::ClearActivityFocus => next.focus_activity_start = false,
-            UIStateAction::OpenPanel => next.panel_open = true,
-            UIStateAction::ClosePanel => next.panel_open = false,
-            UIStateAction::PushTranslatingButton(msg) => next.translating_button = Some(msg),
-            UIStateAction::ClearTranslatingButton => next.translating_button = None,
-            UIStateAction::OpenLearningPanel => next.learning_panel_open = true,
-            UIStateAction::CloseLearningPanel => next.learning_panel_open = false,
-            UIStateAction::ToggleDrawer => {
-                next.drawer_open = !next.drawer_open;
-                next.activity_editor = None;
-                next.activity_creation = None;
-            }
-            UIStateAction::SetDrawerOpen(open) => {
-                next.drawer_open = open;
-                next.activity_editor = None;
-                next.activity_creation = None;
-            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn panel(&mut self, action: UIStateAction) {
+        match action {
+            UIStateAction::ClearReplyEffect => self.reply_effect = None,
+            UIStateAction::ClearActivityFocus => self.focus_activity_start = false,
+            UIStateAction::OpenPanel => self.panel_open = true,
+            UIStateAction::ClosePanel => self.panel_open = false,
+            UIStateAction::PushTranslatingButton(msg) => self.translating_button = Some(msg),
+            UIStateAction::ClearTranslatingButton => self.translating_button = None,
+            UIStateAction::OpenLearningPanel => self.learning_panel_open = true,
+            UIStateAction::CloseLearningPanel => self.learning_panel_open = false,
+            UIStateAction::ToggleDrawer => self.set_drawer(!self.drawer_open),
+            UIStateAction::SetDrawerOpen(open) => self.set_drawer(open),
             UIStateAction::ToggleLearningPanel => {
-                next.learning_panel_collapsed = !next.learning_panel_collapsed
+                self.learning_panel_collapsed = !self.learning_panel_collapsed
             }
+            UIStateAction::ShowUserCreationPage => self.show_user_creation_page = true,
+            UIStateAction::HideUserCreationPage => self.show_user_creation_page = false,
+            UIStateAction::SetSignInLoading(loading) => self.is_signing_in = loading,
+            _ => unreachable!(),
+        }
+    }
+
+    fn history(&mut self, action: UIStateAction) {
+        match action {
             UIStateAction::PushDeletedLearningItem(item) => {
-                next.deleted_learning_items.push_back(item);
-                if next.deleted_learning_items.len() > 10 {
-                    next.deleted_learning_items.pop_front();
-                }
+                push_capped(&mut self.deleted_learning_items, item)
             }
-            UIStateAction::PopDeletedLearningItem => {
-                next.deleted_learning_items.pop_back();
-            }
-            UIStateAction::PushDeletedMessage(msg) => {
-                next.deleted_messages.push_back(msg);
-                if next.deleted_messages.len() > 10 {
-                    next.deleted_messages.pop_front();
-                }
-            }
-            UIStateAction::PopDeletedMessage => {
-                next.deleted_messages.pop_back();
-            }
-            UIStateAction::ShowUserCreationPage => {
-                next.show_user_creation_page = true;
-            }
-            UIStateAction::HideUserCreationPage => {
-                next.show_user_creation_page = false;
-            }
+            UIStateAction::PopDeletedLearningItem => drop(self.deleted_learning_items.pop_back()),
+            UIStateAction::PushDeletedMessage(msg) => push_capped(&mut self.deleted_messages, msg),
+            UIStateAction::PopDeletedMessage => drop(self.deleted_messages.pop_back()),
             UIStateAction::SetExplainLoading { message_id } => {
-                next.explain_loading.insert(message_id);
+                self.explain_loading.insert(message_id);
             }
             UIStateAction::ClearExplainLoading { message_id } => {
-                next.explain_loading.remove(&message_id);
+                self.explain_loading.remove(&message_id);
             }
             UIStateAction::SetTranslateLoading { source_id } => {
-                next.translate_loading.insert(source_id);
+                self.translate_loading.insert(source_id);
             }
             UIStateAction::ClearTranslateLoading { source_id } => {
-                next.translate_loading.remove(&source_id);
+                self.translate_loading.remove(&source_id);
             }
-            UIStateAction::SetSignInLoading(loading) => {
-                next.is_signing_in = loading;
-            }
-            UIStateAction::QueueFlashItems(items) => {
-                next.flashed_items.extend(items);
-            }
-            UIStateAction::DismissFlashItem(id) => {
-                next.flashed_items.retain(|item| item.id() != id);
-            }
+            UIStateAction::QueueFlashItems(items) => self.flashed_items.extend(items),
+            UIStateAction::DismissFlashItem(id) => self.flashed_items.retain(|i| i.id() != id),
+            _ => unreachable!(),
         }
-        next
     }
 }
 

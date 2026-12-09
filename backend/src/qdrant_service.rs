@@ -6,10 +6,49 @@ use qdrant_client::QdrantError;
 use qdrant_client::qdrant::r#match::MatchValue;
 use qdrant_client::qdrant::{
     Condition, CreateFieldIndexCollectionBuilder, FieldType, Filter, QueryPointsBuilder,
+    ScoredPoint,
 };
 use tokio::sync::Semaphore;
 
 pub(crate) const COLLECTION_NAME: &str = "dialect_documents_v2";
+
+fn parse_formality(s: &str) -> Option<dialect_coach_shared::Formality> {
+    match s {
+        "Formal" => Some(dialect_coach_shared::Formality::Formal),
+        "ProfessionalCasual" => Some(dialect_coach_shared::Formality::ProfessionalCasual),
+        "Informal" => Some(dialect_coach_shared::Formality::Informal),
+        "Slang" => Some(dialect_coach_shared::Formality::Slang),
+        _ => None,
+    }
+}
+
+fn payload_text<'a>(point: &'a ScoredPoint, key: &str) -> Option<&'a str> {
+    point
+        .payload
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(String::as_str)
+}
+
+fn point_to_document(point: ScoredPoint) -> Option<(DialectDocument, f32)> {
+    let dialect_str = payload_text(&point, "dialect").unwrap_or("");
+    let Some(dialect) = Dialect::from_id(dialect_str) else {
+        tracing::warn!(
+            "Unrecognized dialect '{}' in Qdrant result, skipping",
+            dialect_str
+        );
+        return None;
+    };
+    let document = DialectDocument {
+        content: payload_text(&point, "content")
+            .unwrap_or_default()
+            .to_string(),
+        dialect,
+        formality: payload_text(&point, "formality").and_then(parse_formality),
+        embedding: Vec::new(),
+    };
+    Some((document, point.score))
+}
 
 /// Qdrant service for RAG retrieval
 pub struct QdrantService {
@@ -137,55 +176,7 @@ impl QdrantService {
         Ok(search_result
             .result
             .into_iter()
-            .filter_map(|point| {
-                let payload = point.payload;
-                let score = point.score;
-
-                let content = payload
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-
-                let formality = payload
-                    .get("formality")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| match s.as_ref() {
-                        "Formal" => Some(dialect_coach_shared::Formality::Formal),
-                        "ProfessionalCasual" => {
-                            Some(dialect_coach_shared::Formality::ProfessionalCasual)
-                        }
-                        "Informal" => Some(dialect_coach_shared::Formality::Informal),
-                        "Slang" => Some(dialect_coach_shared::Formality::Slang),
-                        _ => None,
-                    });
-
-                let dialect_str = payload
-                    .get("dialect")
-                    .and_then(|v| v.as_str())
-                    .map_or("", |v| v);
-
-                let dialect = match Dialect::from_id(dialect_str) {
-                    Some(d) => d,
-                    None => {
-                        tracing::warn!(
-                            "Unrecognized dialect '{}' in Qdrant result, skipping",
-                            dialect_str
-                        );
-                        return None;
-                    }
-                };
-
-                Some((
-                    DialectDocument {
-                        content,
-                        dialect,
-                        formality,
-                        embedding: Vec::new(),
-                    },
-                    score,
-                ))
-            })
+            .filter_map(point_to_document)
             .collect())
     }
 

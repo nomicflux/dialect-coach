@@ -147,47 +147,27 @@ mod tests {
         assert_eq!(stats.tts_events.len(), 0);
     }
 
+    fn usage(timestamp: i64, tokens: (u64, u64), flags: (bool, bool)) -> AgentUsage {
+        AgentUsage {
+            timestamp,
+            input_tokens: tokens.0,
+            output_tokens: tokens.1,
+            is_retry: flags.0,
+            is_estimate: flags.1,
+            provider: "anthropic".to_string(),
+            model: "claude-test".to_string(),
+        }
+    }
+
     #[test]
     fn test_usage_stats_serialization() {
         let stats = UsageStats {
             response_events: vec![
-                AgentUsage {
-                    timestamp: 1699564800,
-                    input_tokens: 100,
-                    output_tokens: 50,
-                    is_retry: false,
-                    is_estimate: false,
-                    provider: "anthropic".to_string(),
-                    model: "claude-test".to_string(),
-                },
-                AgentUsage {
-                    timestamp: 1699564900,
-                    input_tokens: 150,
-                    output_tokens: 0,
-                    is_retry: true,
-                    is_estimate: true,
-                    provider: "anthropic".to_string(),
-                    model: "claude-test".to_string(),
-                },
+                usage(1699564800, (100, 50), (false, false)),
+                usage(1699564900, (150, 0), (true, true)),
             ],
-            analysis_events: vec![AgentUsage {
-                timestamp: 1699564850,
-                input_tokens: 200,
-                output_tokens: 100,
-                is_retry: false,
-                is_estimate: false,
-                provider: "anthropic".to_string(),
-                model: "claude-test".to_string(),
-            }],
-            learning_events: vec![AgentUsage {
-                timestamp: 1699564860,
-                input_tokens: 120,
-                output_tokens: 60,
-                is_retry: true,
-                is_estimate: false,
-                provider: "anthropic".to_string(),
-                model: "claude-test".to_string(),
-            }],
+            analysis_events: vec![usage(1699564850, (200, 100), (false, false))],
+            learning_events: vec![usage(1699564860, (120, 60), (true, false))],
             tts_events: vec![TtsUsage {
                 timestamp: 1699564920,
                 characters: 250,

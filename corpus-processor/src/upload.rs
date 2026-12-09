@@ -1,4 +1,4 @@
-use std::io::BufRead;
+use std::io::{self, BufRead};
 
 use anyhow::{Context, Result};
 
@@ -31,38 +31,7 @@ pub(crate) async fn upload_records(
 ) -> Result<usize> {
     let mut batch = Vec::with_capacity(BATCH_SIZE);
     let mut uploaded = 0;
-    let result = async {
-        for (index, line) in reader.lines().enumerate() {
-            let number = index + 1;
-            let line = line.with_context(|| format!("Failed to read line {number}"))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let record: EnrichedCorpusRecord = serde_json::from_str(&line)
-                .with_context(|| format!("Failed to parse line {number}"))?;
-            if uploaded == 0 && batch.is_empty() {
-                sink.init_collection(record.doc.embedding.len() as u64)
-                    .await
-                    .context("Failed to initialize collection")?;
-            }
-            batch.push((
-                record.doc,
-                record.context_emb,
-                record.keyword_emb,
-                record.enriched,
-            ));
-            if batch.len() == BATCH_SIZE {
-                upload_batch(sink, &batch, &mut uploaded).await?;
-                batch.clear();
-                println!("Uploaded {uploaded} records");
-            }
-        }
-        if !batch.is_empty() {
-            upload_batch(sink, &batch, &mut uploaded).await?;
-        }
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
+    let result = send_lines(reader, sink, &mut batch, &mut uploaded).await;
 
     result.with_context(|| {
         format!(
@@ -71,6 +40,63 @@ pub(crate) async fn upload_records(
         )
     })?;
     Ok(uploaded)
+}
+
+async fn send_lines(
+    reader: impl BufRead,
+    sink: &impl UploadSink,
+    batch: &mut Vec<EnrichedCorpusTuple>,
+    uploaded: &mut usize,
+) -> Result<()> {
+    for (index, line) in reader.lines().enumerate() {
+        let Some(record) = parse_line(line, index + 1)? else {
+            continue;
+        };
+        push_record(sink, record, batch, uploaded).await?;
+    }
+    if !batch.is_empty() {
+        upload_batch(sink, batch, uploaded).await?;
+    }
+    Ok(())
+}
+
+fn parse_line(line: io::Result<String>, number: usize) -> Result<Option<EnrichedCorpusRecord>> {
+    let line = line.with_context(|| format!("Failed to read line {number}"))?;
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&line)
+        .map(Some)
+        .with_context(|| format!("Failed to parse line {number}"))
+}
+
+async fn push_record(
+    sink: &impl UploadSink,
+    record: EnrichedCorpusRecord,
+    batch: &mut Vec<EnrichedCorpusTuple>,
+    uploaded: &mut usize,
+) -> Result<()> {
+    if *uploaded == 0 && batch.is_empty() {
+        sink.init_collection(record.doc.embedding.len() as u64)
+            .await
+            .context("Failed to initialize collection")?;
+    }
+    batch.push(into_tuple(record));
+    if batch.len() == BATCH_SIZE {
+        upload_batch(sink, batch, uploaded).await?;
+        batch.clear();
+        println!("Uploaded {uploaded} records");
+    }
+    Ok(())
+}
+
+fn into_tuple(record: EnrichedCorpusRecord) -> EnrichedCorpusTuple {
+    (
+        record.doc,
+        record.context_emb,
+        record.keyword_emb,
+        record.enriched,
+    )
 }
 
 async fn upload_batch(

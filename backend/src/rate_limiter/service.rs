@@ -133,9 +133,9 @@ mod tests {
     use dialect_coach_shared::models::usage_stats::{AgentUsage, TtsUsage};
 
     fn load_test_rate_limit_config() -> RateLimitConfig {
-        let app_config = dialect_coach_shared::config::load_config(&format!(
-            "{}/../config.yaml",
-            env!("CARGO_MANIFEST_DIR")
+        let app_config = dialect_coach_shared::config::load_config(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../config/config.yaml"
         ))
         .unwrap();
         RateLimitConfig::from_yaml_config(&app_config.rate_limits)

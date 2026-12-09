@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Run your own copy
+
+To run Dialect Coach on your own Mac, with your own accounts and keys, follow [SETUP.md](SETUP.md).
+
 ## Project Structure & Module Organization
 - `shared/` exposes serde-ready models, dialect enums, and logic reused by backend and frontend crates.
 - `backend/` contains the Axum WebSocket server plus AI services; keep runtime config like `.env` and tracing filters at the repo root.
@@ -9,8 +13,8 @@
 ## Build, Test, and Development Commands
 - `cargo build` (root) compiles the workspace (`shared`, `frontend`, `backend`); add `--release` before publishing artifacts. `corpus-processor` is excluded from the workspace and builds from its own directory.
 - The app runs as the Docker Compose stack in `docker-compose.yml`: frontend at `http://localhost:8080`, backend at `http://localhost:3000` (health probe at `/health`), plus Postgres. `bin/startup` builds the images defined in `docker-bake.hcl` (`docker buildx bake`) and starts the stack (`docker compose up`), logging to `server_startup.log`. The stack runs those images, so a code change reaches it only through a rebuilt image: `docker buildx bake frontend` (or `backend`), then `docker compose up -d frontend` (or `backend`).
-- Outside Docker, `cargo run --bin backend` (from the repo root, where it reads `config.yaml`) starts the WebSocket API, and `cd frontend && trunk serve` launches the development UI and re-builds on change. They use the same ports, 3000 and 8080, as the stack's backend and frontend.
-- `cd corpus-processor && cargo run -- process --config ../config.yaml --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed` writes `processed/arabic_egyptian_enriched.jsonl`; `cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl` syncs it to Qdrant. `cargo run -- list` prints the dialect IDs. The upload (and other Qdrant commands) require `QDRANT_URL` in `.env` or via the `--url` flag.
+- Outside Docker, `cargo run --bin backend` (from the repo root, where it reads `config/config.yaml`) starts the WebSocket API, and `cd frontend && trunk serve` launches the development UI and re-builds on change. They use the same ports, 3000 and 8080, as the stack's backend and frontend.
+- `cd corpus-processor && cargo run -- process --language arabic --dialect arabic_egyptian --input ../corpus-data/arabic-egyptian --output processed` writes `processed/arabic_egyptian_enriched.jsonl`; `cargo run -- upload --input processed/arabic_egyptian_enriched.jsonl` syncs it to Qdrant. The processor is a separate tool with its own settings: `corpus-processor/config/config.yaml` (the tagging model), overridden by an uncommitted `corpus-processor/config/local.yaml` written the same way; `--config` chooses another file. `cargo run -- list` prints the dialect IDs. The upload (and other Qdrant commands) require `QDRANT_URL` in `.env` or via the `--url` flag. `bin/load-corpus <language> <dialect> <input>` runs both steps.
 
 ## Running with Ollama in Docker
 
@@ -82,9 +86,9 @@ The confirmed single-chunk sample took 52.28 seconds for extraction, including Q
 
 ## Environment & Security Notes
 - Store all secrets and instance-specific config in a root `.env` (gitignored); never commit secrets or corpus exports.
-- Set `QDRANT_URL` and `QDRANT_API_KEY` for retrieval. Hosted LLM and TTS credentials depend on the configured services. See `DEVELOPER_GUIDE.md` for the full list.
+- `.env.example` lists every variable the code reads, marked required or optional. `QDRANT_URL` and `QDRANT_API_KEY` are needed only when `qdrant.enabled` is true; `ELEVEN_LABS_API_KEY` only when `tts.eleven_labs.enabled` is true.
 - `docker-compose.yml` reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` from `.env` for the local Postgres instance.
-- `config.yaml` holds only non-sensitive configuration (server bind address, LLM model names, TTS settings, rate limits).
+- `config/config.yaml` holds only non-sensitive configuration (server bind address, LLM model names, TTS settings, rate limits, and the `qdrant.enabled` and `tts.eleven_labs.enabled` switches, both off). An uncommitted `config/local.yaml`, written the same way, overrides any of its values on this machine; the backend and admin tool apply it.
 - Treat resources inside `corpus-data/` and `corpus-downloads/` as licensed assets—share only processed outputs and keep raw sources in approved storage.
 - DO NOT use large blocks or entire files as TargetContent for editing tools. EVen the SLIGHTEST change to newlines and
   formatting makes it impossible for the user to properly review changes.

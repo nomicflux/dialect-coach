@@ -1,0 +1,13 @@
+llm:
+  default_provider: local
+  providers:
+    local:
+      driver: ollama
+      base_url: "http://127.0.0.1:11435"
+      model: "qwen3.8:27b-q4_K_M"
+      think: false
+  channels:
+    corpus:
+      provider: local
+      request_timeout_seconds: 300
+      use_mmap: true

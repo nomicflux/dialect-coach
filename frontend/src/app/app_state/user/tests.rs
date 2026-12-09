@@ -1,10 +1,17 @@
 use super::actions::{BranchAction, MessageAction, PlanAction, SettingsAction};
+use super::reducer::{reduce_branch, reduce_learning, reduce_message};
 use super::*;
 use dialect_coach_shared::models::MessageMetadata;
 use dialect_coach_shared::models::{
     BranchSettings, ConversationBranch, Dialect, Formality, Language, TeachingMode,
 };
-use dialect_coach_shared::{CefrLevel, LanguageLevel, Message, UsageStats, UserState};
+use dialect_coach_shared::models::{
+    LanguagePlan, PlanContent, PlanStatus, PlanStep, StepStatus, StepType,
+};
+use dialect_coach_shared::{
+    ActivityContext, ActivitySnapshot, AgentAnalysis, AgentResponse, CefrLevel, Explained,
+    LanguageLevel, Message, UsageStats, UserState,
+};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -57,6 +64,99 @@ fn delete_for_undo(state: &mut UserState, id: Uuid) -> DeletedMessage {
     let deleted = capture_deleted_message(state, id).unwrap();
     super::reducer::reduce_message(state, MessageAction::Delete(id));
     deleted
+}
+
+fn apply(state: &mut UserState, action: UserStateAction) {
+    *state = apply_user_state_action(state, action).unwrap();
+}
+
+fn apply_message(state: &mut UserState, action: MessageAction) {
+    apply(state, UserStateAction::Message(action));
+}
+
+fn apply_branch(state: &mut UserState, action: BranchAction) {
+    apply(state, UserStateAction::Branch(action));
+}
+
+fn apply_plan(state: &mut UserState, action: PlanAction) {
+    apply(state, UserStateAction::Plan(action));
+}
+
+fn assert_branch_holds_only(state: &UserState, branch_id: Uuid, message_id: Uuid) {
+    let branch = state.branches.iter().find(|b| b.id == branch_id).unwrap();
+    assert_eq!(branch.message_ids, vec![message_id]);
+    assert_eq!(branch.leaf_message_id, Some(message_id));
+}
+
+fn add_history(state: &mut UserState, session_id: Uuid, parent: Option<&Message>) -> Message {
+    let message = create_test_message(session_id, parent.map(|p| p.id));
+    Arc::make_mut(&mut state.conversation_history).push(message.clone());
+    message
+}
+
+fn add_branch_with_leaf(
+    state: &mut UserState,
+    parent: &Message,
+    name: &str,
+    leaf: &Message,
+) -> Uuid {
+    let dialect = Dialect::SpanishMexican;
+    let settings = BranchSettings::for_dialect(dialect);
+    let mut branch = ConversationBranch::new(
+        Some(parent.id),
+        Some(name.to_string()),
+        None,
+        dialect,
+        vec![],
+        None,
+        settings,
+    );
+    branch.leaf_message_id = Some(leaf.id);
+    let id = branch.id;
+    Arc::make_mut(&mut state.branches).push(branch);
+    id
+}
+
+fn assert_history_has(state: &UserState, messages: &[&Message]) {
+    for message in messages {
+        assert!(
+            state
+                .conversation_history
+                .iter()
+                .any(|m| m.id == message.id)
+        );
+    }
+}
+
+fn active_message_ids(state: &UserState) -> Vec<Uuid> {
+    let messages = state.get_active_branch_messages();
+    messages.iter().map(|m| m.id).collect()
+}
+
+fn sample_plan(dialect: Dialect) -> LanguagePlan {
+    let step = |number: usize, title: &str| {
+        let content = PlanContent::default();
+        PlanStep::new(
+            number,
+            title.to_string(),
+            StepType::Learning { content },
+            "Msg".to_string(),
+        )
+    };
+    LanguagePlan {
+        id: Uuid::new_v4(),
+        title: "Test Plan".to_string(),
+        dialect,
+        description: None,
+        steps: vec![step(1, "Welcome!"), step(2, "Step 2")],
+        current_step_index: 0,
+        status: PlanStatus::NotStarted,
+        created_at: 0,
+    }
+}
+
+fn step_status(state: &UserState, index: usize) -> StepStatus {
+    state.language_plans[0].steps[index].status
 }
 
 #[test]
@@ -235,72 +335,38 @@ fn test_delete_message_preserves_other_branches() {
 
     // Create message A in initial branch
     let msg_a = create_test_message(session_id, None);
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Message(MessageAction::Add(msg_a.clone())),
-    )
-    .unwrap();
+    apply_message(&mut state, MessageAction::Add(msg_a.clone()));
 
     // Create message B in initial branch (now A→B)
     let msg_b = create_test_message(session_id, Some(msg_a.id));
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Message(MessageAction::Add(msg_b.clone())),
-    )
-    .unwrap();
+    apply_message(&mut state, MessageAction::Add(msg_b.clone()));
     let branch1_id = state.active_branch_id;
 
     // Branch after A to create Branch 2
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Branch(BranchAction::Create(msg_a.id)),
-    )
-    .unwrap();
+    apply_branch(&mut state, BranchAction::Create(msg_a.id));
     let branch2_id = state.active_branch_id;
 
     // Create message C in Branch 2 (now A→C)
     let msg_c = create_test_message(session_id, Some(msg_a.id));
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Message(MessageAction::Add(msg_c.clone())),
-    )
-    .unwrap();
+    apply_message(&mut state, MessageAction::Add(msg_c.clone()));
 
     // Delete C from Branch 2
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Message(MessageAction::Delete(msg_c.id)),
-    )
-    .unwrap();
+    apply_message(&mut state, MessageAction::Delete(msg_c.id));
 
     // Branch 2 should have [A]
-    let branch2 = state.branches.iter().find(|b| b.id == branch2_id).unwrap();
-    assert_eq!(branch2.message_ids, vec![msg_a.id]);
-    assert_eq!(branch2.leaf_message_id, Some(msg_a.id));
+    assert_branch_holds_only(&state, branch2_id, msg_a.id);
 
     // Switch to Branch 1 (A→B)
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Branch(BranchAction::Switch(branch1_id)),
-    )
-    .unwrap();
+    apply_branch(&mut state, BranchAction::Switch(branch1_id));
 
     // Delete B from Branch 1
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Message(MessageAction::Delete(msg_b.id)),
-    )
-    .unwrap();
+    apply_message(&mut state, MessageAction::Delete(msg_b.id));
 
     // Branch 1 should still have [A]
-    let branch1 = state.branches.iter().find(|b| b.id == branch1_id).unwrap();
-    assert_eq!(branch1.message_ids, vec![msg_a.id]);
-    assert_eq!(branch1.leaf_message_id, Some(msg_a.id));
+    assert_branch_holds_only(&state, branch1_id, msg_a.id);
 
     // Branch 2 should still have [A]
-    let branch2 = state.branches.iter().find(|b| b.id == branch2_id).unwrap();
-    assert_eq!(branch2.message_ids, vec![msg_a.id]);
-    assert_eq!(branch2.leaf_message_id, Some(msg_a.id));
+    assert_branch_holds_only(&state, branch2_id, msg_a.id);
 
     // Verify they are distinct branches
     assert_ne!(branch1_id, branch2_id);
@@ -411,75 +477,28 @@ fn test_simple_branch_deletion() {
     let mut state = UserState::new(session_id);
 
     // Create A→B
-    let msg_a = create_test_message(session_id, None);
-    Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-    let msg_b = create_test_message(session_id, Some(msg_a.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
+    let msg_a = add_history(&mut state, session_id, None);
+    let msg_b = add_history(&mut state, session_id, Some(&msg_a));
 
     // Update initial branch to point to B
     Arc::make_mut(&mut state.branches)[0].leaf_message_id = Some(msg_b.id);
 
     // Create branch C→D from B
-    let branch_cd = ConversationBranch::new(
-        Some(msg_b.id),
-        Some("C+D".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_cd_id = branch_cd.id;
-    Arc::make_mut(&mut state.branches).push(branch_cd);
-
-    let msg_c = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
-    let msg_d = create_test_message(session_id, Some(msg_c.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_d.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_cd_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_d.id);
+    let msg_c = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_d = add_history(&mut state, session_id, Some(&msg_c));
+    let branch_cd_id = add_branch_with_leaf(&mut state, &msg_b, "C+D", &msg_d);
 
     // Create branch X→Y from B (make active)
-    let branch_xy = ConversationBranch::new(
-        Some(msg_b.id),
-        Some("X+Y".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_xy_id = branch_xy.id;
-    Arc::make_mut(&mut state.branches).push(branch_xy);
-    state.active_branch_id = branch_xy_id;
-
-    let msg_x = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_x.clone());
-    let msg_y = create_test_message(session_id, Some(msg_x.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_y.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_xy_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_y.id);
+    let msg_x = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_y = add_history(&mut state, session_id, Some(&msg_x));
+    state.active_branch_id = add_branch_with_leaf(&mut state, &msg_b, "X+Y", &msg_y);
 
     // Delete branch C+D
-    let action = UserStateAction::Branch(BranchAction::Delete(branch_cd_id));
-    state = apply_user_state_action(&state, action).unwrap();
+    apply_branch(&mut state, BranchAction::Delete(branch_cd_id));
 
     // Assert: All messages remain (A, B, C, D, X, Y); only branch metadata is deleted
     assert_eq!(state.conversation_history.len(), 6);
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_a.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_b.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_c.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_d.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_x.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_y.id));
+    assert_history_has(&state, &[&msg_a, &msg_b, &msg_c, &msg_d, &msg_x, &msg_y]);
     assert!(!state.branches.iter().any(|b| b.id == branch_cd_id));
 }
 
@@ -489,91 +508,37 @@ fn test_complex_nested_branch_deletion() {
     let mut state = UserState::new(session_id);
 
     // Create A→B→X→W
-    let msg_a = create_test_message(session_id, None);
-    Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-    let msg_b = create_test_message(session_id, Some(msg_a.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
-    let msg_x = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_x.clone());
-    let msg_w = create_test_message(session_id, Some(msg_x.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_w.clone());
+    let msg_a = add_history(&mut state, session_id, None);
+    let msg_b = add_history(&mut state, session_id, Some(&msg_a));
+    let msg_x = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_w = add_history(&mut state, session_id, Some(&msg_x));
 
     Arc::make_mut(&mut state.branches)[0].leaf_message_id = Some(msg_w.id);
 
     // Create branch C→D from B
-    let branch_cd = ConversationBranch::new(
-        Some(msg_b.id),
-        Some("C+D".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_cd_id = branch_cd.id;
-    Arc::make_mut(&mut state.branches).push(branch_cd);
-
-    let msg_c = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
-    let msg_d = create_test_message(session_id, Some(msg_c.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_d.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_cd_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_d.id);
+    let msg_c = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_d = add_history(&mut state, session_id, Some(&msg_c));
+    let branch_cd_id = add_branch_with_leaf(&mut state, &msg_b, "C+D", &msg_d);
 
     // Create branch Y from X
-    let branch_y = ConversationBranch::new(
-        Some(msg_x.id),
-        Some("Y".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_y_id = branch_y.id;
-    Arc::make_mut(&mut state.branches).push(branch_y);
-
-    let msg_y = create_test_message(session_id, Some(msg_x.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_y.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_y_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_y.id);
+    let msg_y = add_history(&mut state, session_id, Some(&msg_x));
+    let branch_y_id = add_branch_with_leaf(&mut state, &msg_x, "Y", &msg_y);
+    let all = [&msg_a, &msg_b, &msg_c, &msg_d, &msg_x, &msg_w, &msg_y];
 
     // Delete branch Y
-    let action = UserStateAction::Branch(BranchAction::Delete(branch_y_id));
-    state = apply_user_state_action(&state, action).unwrap();
+    apply_branch(&mut state, BranchAction::Delete(branch_y_id));
 
     // Assert: All messages remain (A, B, C, D, X, W, Y); only branch metadata deleted
     assert_eq!(state.conversation_history.len(), 7);
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_a.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_b.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_c.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_d.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_x.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_w.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_y.id));
+    assert_history_has(&state, &all);
     assert!(!state.branches.iter().any(|b| b.id == branch_y_id));
 
     // Delete branch C+D
-    let action2 = UserStateAction::Branch(BranchAction::Delete(branch_cd_id));
-    state = apply_user_state_action(&state, action2).unwrap();
+    apply_branch(&mut state, BranchAction::Delete(branch_cd_id));
 
     // Assert: All messages remain (A, B, C, D, X, W, Y); both branch metadata deleted
     assert_eq!(state.conversation_history.len(), 7);
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_a.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_b.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_c.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_d.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_x.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_w.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_y.id));
+    assert_history_has(&state, &all);
     assert!(!state.branches.iter().any(|b| b.id == branch_cd_id));
 }
 
@@ -583,53 +548,24 @@ fn test_delete_branch_with_sub_branches() {
     let mut state = UserState::new(session_id);
 
     // Create A→B→C
-    let msg_a = create_test_message(session_id, None);
-    Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-    let msg_b = create_test_message(session_id, Some(msg_a.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
-    let msg_c = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
+    let msg_a = add_history(&mut state, session_id, None);
+    let msg_b = add_history(&mut state, session_id, Some(&msg_a));
+    let msg_c = add_history(&mut state, session_id, Some(&msg_b));
 
     Arc::make_mut(&mut state.branches)[0].leaf_message_id = Some(msg_c.id);
 
     // Create branch D→E→F from C
-    let branch_def = ConversationBranch::new(
-        Some(msg_c.id),
-        Some("D+E+F".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_def_id = branch_def.id;
-    Arc::make_mut(&mut state.branches).push(branch_def);
-
-    let msg_d = create_test_message(session_id, Some(msg_c.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_d.clone());
-    let msg_e = create_test_message(session_id, Some(msg_d.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_e.clone());
-    let msg_f = create_test_message(session_id, Some(msg_e.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_f.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_def_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_f.id);
+    let msg_d = add_history(&mut state, session_id, Some(&msg_c));
+    let msg_e = add_history(&mut state, session_id, Some(&msg_d));
+    let msg_f = add_history(&mut state, session_id, Some(&msg_e));
+    let branch_def_id = add_branch_with_leaf(&mut state, &msg_c, "D+E+F", &msg_f);
 
     // Delete branch D→E→F
-    let action = UserStateAction::Branch(BranchAction::Delete(branch_def_id));
-    state = apply_user_state_action(&state, action).unwrap();
+    apply_branch(&mut state, BranchAction::Delete(branch_def_id));
 
     // Assert: All messages remain (A, B, C, D, E, F); only branch metadata deleted
     assert_eq!(state.conversation_history.len(), 6);
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_a.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_b.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_c.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_d.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_e.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_f.id));
+    assert_history_has(&state, &[&msg_a, &msg_b, &msg_c, &msg_d, &msg_e, &msg_f]);
     assert!(!state.branches.iter().any(|b| b.id == branch_def_id));
 }
 
@@ -639,89 +575,35 @@ fn test_delete_inactive_branch_preserves_active() {
     let mut state = UserState::new(session_id);
 
     // Create A→B
-    let msg_a = create_test_message(session_id, None);
-    Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-    let msg_b = create_test_message(session_id, Some(msg_a.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
+    let msg_a = add_history(&mut state, session_id, None);
+    let msg_b = add_history(&mut state, session_id, Some(&msg_a));
 
     Arc::make_mut(&mut state.branches)[0].leaf_message_id = Some(msg_b.id);
 
     // Create branch C→D from B (inactive)
-    let branch_cd = ConversationBranch::new(
-        Some(msg_b.id),
-        Some("Inactive".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_cd_id = branch_cd.id;
-    Arc::make_mut(&mut state.branches).push(branch_cd);
-
-    let msg_c = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
-    let msg_d = create_test_message(session_id, Some(msg_c.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_d.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_cd_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_d.id);
+    let msg_c = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_d = add_history(&mut state, session_id, Some(&msg_c));
+    let branch_cd_id = add_branch_with_leaf(&mut state, &msg_b, "Inactive", &msg_d);
 
     // Create branch X→Y from B (make active)
-    let branch_xy = ConversationBranch::new(
-        Some(msg_b.id),
-        Some("Active".to_string()),
-        None,
-        Dialect::SpanishMexican,
-        vec![],
-        None,
-        BranchSettings::for_dialect(Dialect::SpanishMexican),
-    );
-    let branch_xy_id = branch_xy.id;
-    Arc::make_mut(&mut state.branches).push(branch_xy);
+    let msg_x = add_history(&mut state, session_id, Some(&msg_b));
+    let msg_y = add_history(&mut state, session_id, Some(&msg_x));
+    let branch_xy_id = add_branch_with_leaf(&mut state, &msg_b, "Active", &msg_y);
     state.active_branch_id = branch_xy_id;
 
-    let msg_x = create_test_message(session_id, Some(msg_b.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_x.clone());
-    let msg_y = create_test_message(session_id, Some(msg_x.id));
-    Arc::make_mut(&mut state.conversation_history).push(msg_y.clone());
-
-    Arc::make_mut(&mut state.branches)
-        .iter_mut()
-        .find(|b| b.id == branch_xy_id)
-        .unwrap()
-        .leaf_message_id = Some(msg_y.id);
-
     // Get active branch messages before deletion
-    let active_before: Vec<_> = state
-        .get_active_branch_messages()
-        .iter()
-        .map(|m| m.id)
-        .collect();
+    let active_before = active_message_ids(&state);
 
     // Delete the inactive C→D branch
-    let action = UserStateAction::Branch(BranchAction::Delete(branch_cd_id));
-    state = apply_user_state_action(&state, action).unwrap();
+    apply_branch(&mut state, BranchAction::Delete(branch_cd_id));
 
     // Get active branch messages after deletion
-    let active_after: Vec<_> = state
-        .get_active_branch_messages()
-        .iter()
-        .map(|m| m.id)
-        .collect();
+    let active_after = active_message_ids(&state);
 
     // Assert: Active branch messages unchanged, all messages remain
     assert_eq!(active_before, active_after);
     assert_eq!(state.active_branch_id, branch_xy_id);
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_a.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_b.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_c.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_d.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_x.id));
-    assert!(state.conversation_history.iter().any(|m| m.id == msg_y.id));
+    assert_history_has(&state, &[&msg_a, &msg_b, &msg_c, &msg_d, &msg_x, &msg_y]);
 }
 
 #[test]
@@ -916,55 +798,20 @@ fn test_cycle_teaching_mode_action() {
         TeachingMode::Corrective
     );
 }
+
 #[test]
 fn test_language_plan_reducers() {
-    use dialect_coach_shared::models::{
-        LanguagePlan, PlanContent, PlanStatus, PlanStep, StepStatus, StepType,
-    };
-
     let mut state = UserState::new(Uuid::new_v4());
-    let branch_dialect = state.active_branch_dialect();
-    let plan_id = Uuid::new_v4();
-    let plan = LanguagePlan {
-        id: plan_id,
-        title: "Test Plan".to_string(),
-        dialect: branch_dialect,
-        description: None,
-        steps: vec![
-            PlanStep::new(
-                1,
-                "Welcome!".to_string(),
-                StepType::Learning {
-                    content: PlanContent::default(),
-                },
-                "Msg".to_string(),
-            ),
-            PlanStep::new(
-                2,
-                "Step 2".to_string(),
-                StepType::Learning {
-                    content: PlanContent::default(),
-                },
-                "Msg".to_string(),
-            ),
-        ],
-        current_step_index: 0,
-        status: PlanStatus::NotStarted,
-        created_at: 0,
-    };
+    let plan = sample_plan(state.active_branch_dialect());
+    let plan_id = plan.id;
 
     // Test AddLanguagePlan
-    state = apply_user_state_action(&state, UserStateAction::Plan(PlanAction::Add(plan.clone())))
-        .unwrap();
+    apply_plan(&mut state, PlanAction::Add(plan.clone()));
     assert_eq!(state.language_plans.len(), 1);
     assert_eq!(state.language_plans[0].id, plan_id);
 
     // Test SetActivePlan
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Plan(PlanAction::SetActive(Some(plan_id))),
-    )
-    .unwrap();
+    apply_plan(&mut state, PlanAction::SetActive(Some(plan_id)));
     assert_eq!(state.active_branch_plan_id(), Some(plan_id));
     // Should auto-start
     assert_eq!(state.language_plans[0].status, PlanStatus::InProgress);
@@ -974,24 +821,13 @@ fn test_language_plan_reducers() {
     );
 
     // Test AdvancePlanStep
-    state = apply_user_state_action(
-        &state,
-        UserStateAction::Plan(PlanAction::AdvanceStep(plan_id)),
-    )
-    .unwrap();
+    apply_plan(&mut state, PlanAction::AdvanceStep(plan_id));
     assert_eq!(state.language_plans[0].current_step_index, 1);
-    assert_eq!(
-        state.language_plans[0].steps[0].status,
-        StepStatus::Completed
-    );
-    assert_eq!(
-        state.language_plans[0].steps[1].status,
-        StepStatus::InProgress
-    );
+    assert_eq!(step_status(&state, 0), StepStatus::Completed);
+    assert_eq!(step_status(&state, 1), StepStatus::InProgress);
 
     // Test DeleteLanguagePlan
-    state = apply_user_state_action(&state, UserStateAction::Plan(PlanAction::Delete(plan_id)))
-        .unwrap();
+    apply_plan(&mut state, PlanAction::Delete(plan_id));
     assert!(state.language_plans.is_empty());
     assert_eq!(state.active_branch_plan_id(), None);
 }
@@ -1033,102 +869,151 @@ fn activity_definition() -> dialect_coach_shared::ActivityDefinition {
     }
 }
 
-#[test]
-fn activity_fork_inherits_message_snapshot_not_later_edits_or_completion() {
-    use super::reducer::{reduce_branch, reduce_learning, reduce_message};
-    let mut state = UserState::new(Uuid::new_v4());
-    let source = state.active_branch_id;
-    let before = state.create_user_msg(Uuid::new_v4(), "Hola");
-    reduce_message(&mut state, MessageAction::Add(before.clone()));
+fn add_user_input(state: &mut UserState, text: &str) -> Message {
+    let input = state.create_user_msg(Uuid::new_v4(), text);
+    reduce_message(state, MessageAction::Add(input.clone()));
+    input
+}
+
+fn generate_activity(state: &mut UserState, expected_head: Option<Uuid>) -> Uuid {
     let definition = activity_definition();
     let activity_id = definition.activity_id;
-    reduce_branch(
-        &mut state,
-        BranchAction::ActivityGenerated {
-            branch_id: source,
-            expected_head: Some(before.id),
-            definition,
-        },
-    );
-    let input = state.create_user_msg(Uuid::new_v4(), "A las seis");
-    reduce_message(&mut state, MessageAction::Add(input.clone()));
-    let initial = state.current_activity(source).unwrap().clone();
-    let origin = ReplyOrigin {
-        branch_id: source,
-        dialect: state.current_dialect(),
-        plan_id: None,
-        activity: Some(Box::new(dialect_coach_shared::ActivityContext {
-            branch_id: source,
-            snapshot: initial.clone(),
-            activity_message_ids: vec![input.id],
-        })),
-        checked_head: Some(input.id),
+    let action = BranchAction::ActivityGenerated {
+        branch_id: state.active_branch_id,
+        expected_head,
+        definition,
     };
-    let mut response = dialect_coach_shared::AgentResponse::from("De acuerdo");
-    let mut analysis = dialect_coach_shared::AgentAnalysis::new();
+    reduce_branch(state, action);
+    activity_id
+}
+
+fn activity_origin(state: &UserState, input_id: Uuid, dialect: Dialect) -> ReplyOrigin {
+    let branch_id = state.active_branch_id;
+    let snapshot = state.current_activity(branch_id).unwrap().clone();
+    ReplyOrigin {
+        branch_id,
+        dialect,
+        plan_id: None,
+        activity: Some(Box::new(ActivityContext {
+            branch_id,
+            snapshot,
+            activity_message_ids: vec![input_id],
+        })),
+        checked_head: Some(input_id),
+    }
+}
+
+fn completed_analysis() -> AgentAnalysis {
+    let mut analysis = AgentAnalysis::new();
     analysis.goal_completion = Some(vec![true]);
+    analysis
+}
+
+fn confirmation(input: &Message) -> Message {
+    let mut response = AgentResponse::from("De acuerdo");
+    response.analysis = Some(completed_analysis());
+    Message::agent_message(response, input.metadata.clone(), Some(input.id))
+}
+
+fn late_reply(input: &Message, analysis: AgentAnalysis) -> Message {
+    let mut response = AgentResponse::from("Sí");
     response.analysis = Some(analysis);
-    let reply = Message::agent_message(response, input.metadata.clone(), Some(input.id));
-    reduce_message(
-        &mut state,
-        MessageAction::Reply {
-            message: reply.clone(),
-            origin,
-        },
-    );
+    let explained = Explained::new("seis".into(), "six".into());
+    response.explained = Some(vec![(explained, 3)]);
+    Message::agent_message(response, input.metadata.clone(), Some(input.id))
+}
+
+fn reply_to(state: &mut UserState, reply: &Message, origin: &ReplyOrigin) {
+    let action = MessageAction::Reply {
+        message: reply.clone(),
+        origin: origin.clone(),
+    };
+    reduce_message(state, action);
+}
+
+fn check_activity(state: &mut UserState, origin: &ReplyOrigin, analysis: &AgentAnalysis) {
+    let action = BranchAction::ActivityChecked {
+        origin: origin.clone(),
+        analysis: analysis.clone(),
+    };
+    reduce_branch(state, action);
+}
+
+fn edit_activity_goal(state: &mut UserState, branch_id: Uuid, activity_id: Uuid, text: &str) {
+    let target = GoalTarget::Activity {
+        branch_id,
+        activity_id,
+    };
+    reduce_learning(state, LearningAction::UpdateGoal(target, 0, text.into()));
+}
+
+fn end_activity(state: &mut UserState, branch_id: Uuid, activity_id: Uuid) {
+    let action = BranchAction::EndActivity {
+        branch_id,
+        activity_id,
+    };
+    reduce_branch(state, action);
+}
+
+fn goal_completed(state: &UserState, branch_id: Uuid) -> Option<bool> {
+    state.current_activity(branch_id).unwrap().definition.goals[0].completed
+}
+
+fn fork_at(state: &mut UserState, message_id: Uuid) -> Option<ActivitySnapshot> {
+    reduce_branch(state, BranchAction::Create(message_id));
+    state.current_activity(state.active_branch_id).cloned()
+}
+
+fn forked_activity(
+    state: &mut UserState,
+    source: Uuid,
+    message_id: Uuid,
+) -> Option<ActivitySnapshot> {
+    reduce_branch(state, BranchAction::Switch(source));
+    fork_at(state, message_id)
+}
+
+fn assert_reply_kept_on_source(
+    state: &UserState,
+    source: Uuid,
+    other: Uuid,
+    closed: &ActivitySnapshot,
+    reply: &Message,
+) {
+    let source_branch = state.branches.iter().find(|b| b.id == source).unwrap();
+    assert_eq!(state.active_branch_id, other);
+    assert_eq!(state.current_activity(source), Some(closed));
+    assert!(state.get_active_branch_messages().is_empty());
+    assert!(source_branch.message_ids.contains(&reply.id));
+    let learned = state.learning_items.last().unwrap();
+    assert_eq!(learned.dialect, Dialect::SpanishMexican);
+    assert!(state.learning_goals.is_empty());
+}
+
+#[test]
+fn activity_fork_inherits_message_snapshot_not_later_edits_or_completion() {
+    let mut state = UserState::new(Uuid::new_v4());
+    let source = state.active_branch_id;
+    let before = add_user_input(&mut state, "Hola");
+    let activity_id = generate_activity(&mut state, Some(before.id));
+    let input = add_user_input(&mut state, "A las seis");
+    let initial = state.current_activity(source).unwrap().clone();
+    let origin = activity_origin(&state, input.id, state.current_dialect());
+    let reply = confirmation(&input);
+    reply_to(&mut state, &reply, &origin);
     let achieved = state.current_activity(source).unwrap().clone();
-    reduce_learning(
-        &mut state,
-        LearningAction::UpdateGoal(
-            GoalTarget::Activity {
-                branch_id: source,
-                activity_id,
-            },
-            0,
-            "  Bring a friend\n too  ".into(),
-        ),
-    );
-    assert_eq!(
-        state.current_activity(source).unwrap().definition.goals[0].completed,
-        None
-    );
-    reduce_branch(
-        &mut state,
-        BranchAction::EndActivity {
-            branch_id: source,
-            activity_id,
-        },
-    );
-    let after = state.create_user_msg(Uuid::new_v4(), "Gracias");
-    reduce_message(&mut state, MessageAction::Add(after.clone()));
-    reduce_branch(&mut state, BranchAction::Create(input.id));
-    assert_eq!(
-        state.current_activity(state.active_branch_id),
-        Some(&initial)
-    );
-    assert!(
-        !state
-            .get_active_branch_messages()
-            .iter()
-            .any(|m| m.id == reply.id)
-    );
-    reduce_branch(&mut state, BranchAction::Switch(source));
-    reduce_branch(&mut state, BranchAction::Create(reply.id));
-    assert_eq!(
-        state.current_activity(state.active_branch_id),
-        Some(&achieved)
-    );
-    reduce_branch(&mut state, BranchAction::Switch(source));
-    reduce_branch(&mut state, BranchAction::Create(before.id));
-    assert!(state.current_activity(state.active_branch_id).is_none());
-    reduce_branch(&mut state, BranchAction::Switch(source));
-    reduce_branch(&mut state, BranchAction::Create(after.id));
-    assert!(
-        !state
-            .current_activity(state.active_branch_id)
-            .unwrap()
-            .is_active()
-    );
+    edit_activity_goal(&mut state, source, activity_id, "  Bring a friend\n too  ");
+    assert_eq!(goal_completed(&state, source), None);
+    end_activity(&mut state, source, activity_id);
+    let after = add_user_input(&mut state, "Gracias");
+    let first = fork_at(&mut state, input.id);
+    assert_eq!(first.as_ref(), Some(&initial));
+    assert!(!active_message_ids(&state).contains(&reply.id));
+    let second = forked_activity(&mut state, source, reply.id);
+    assert_eq!(second.as_ref(), Some(&achieved));
+    assert!(forked_activity(&mut state, source, before.id).is_none());
+    let late = forked_activity(&mut state, source, after.id).unwrap();
+    assert!(!late.is_active());
     let reloaded: UserState =
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(reloaded.branches, state.branches);
@@ -1136,104 +1021,26 @@ fn activity_fork_inherits_message_snapshot_not_later_edits_or_completion() {
 
 #[test]
 fn activity_edits_and_end_discard_late_completion_but_keep_origin_reply() {
-    use super::reducer::{reduce_branch, reduce_learning, reduce_message};
     let mut state = UserState::new(Uuid::new_v4());
     let source = state.active_branch_id;
-    let definition = activity_definition();
-    let activity_id = definition.activity_id;
-    reduce_branch(
-        &mut state,
-        BranchAction::ActivityGenerated {
-            branch_id: source,
-            expected_head: None,
-            definition,
-        },
-    );
-    let input = state.create_user_msg(Uuid::new_v4(), "A las seis");
-    reduce_message(&mut state, MessageAction::Add(input.clone()));
-    let origin = ReplyOrigin {
-        branch_id: source,
-        dialect: Dialect::SpanishMexican,
-        plan_id: None,
-        activity: Some(Box::new(dialect_coach_shared::ActivityContext {
-            branch_id: source,
-            snapshot: state.current_activity(source).unwrap().clone(),
-            activity_message_ids: vec![input.id],
-        })),
-        checked_head: Some(input.id),
-    };
-    reduce_learning(
-        &mut state,
-        LearningAction::UpdateGoal(
-            GoalTarget::Activity {
-                branch_id: source,
-                activity_id,
-            },
-            0,
-            "New exact goal".into(),
-        ),
-    );
+    let activity_id = generate_activity(&mut state, None);
+    let input = add_user_input(&mut state, "A las seis");
+    let origin = activity_origin(&state, input.id, Dialect::SpanishMexican);
+    edit_activity_goal(&mut state, source, activity_id, "New exact goal");
     let edited = state.current_activity(source).unwrap().snapshot_id;
-    let mut analysis = dialect_coach_shared::AgentAnalysis::new();
-    analysis.goal_completion = Some(vec![true]);
-    reduce_branch(
-        &mut state,
-        BranchAction::ActivityChecked {
-            origin: origin.clone(),
-            analysis: analysis.clone(),
-        },
-    );
+    let analysis = completed_analysis();
+    check_activity(&mut state, &origin, &analysis);
     assert_eq!(state.current_activity(source).unwrap().snapshot_id, edited);
-    reduce_branch(
-        &mut state,
-        BranchAction::EndActivity {
-            branch_id: source,
-            activity_id,
-        },
-    );
+    end_activity(&mut state, source, activity_id);
     let closed = state.current_activity(source).unwrap().clone();
     reduce_branch(&mut state, BranchAction::CreateNew);
     let other = state.active_branch_id;
-    let mut response = dialect_coach_shared::AgentResponse::from("Sí");
-    response.analysis = Some(analysis);
-    response.explained = Some(vec![(
-        dialect_coach_shared::Explained::new("seis".into(), "six".into()),
-        3,
-    )]);
-    let reply = Message::agent_message(response, input.metadata, Some(input.id));
-    reduce_message(
-        &mut state,
-        MessageAction::Reply {
-            message: reply.clone(),
-            origin: origin.clone(),
-        },
-    );
-    assert_eq!(state.active_branch_id, other);
-    assert_eq!(state.current_activity(source), Some(&closed));
-    assert!(state.get_active_branch_messages().is_empty());
-    assert!(
-        state
-            .branches
-            .iter()
-            .find(|b| b.id == source)
-            .unwrap()
-            .message_ids
-            .contains(&reply.id)
-    );
-    assert_eq!(
-        state.learning_items.last().unwrap().dialect,
-        Dialect::SpanishMexican
-    );
-    assert!(state.learning_goals.is_empty());
+    let reply = late_reply(&input, analysis);
+    reply_to(&mut state, &reply, &origin);
+    assert_reply_kept_on_source(&state, source, other, &closed, &reply);
     reduce_branch(&mut state, BranchAction::Delete(source));
     let count = state.conversation_history.len();
-    reduce_message(
-        &mut state,
-        MessageAction::Reply {
-            message: reply,
-            origin,
-        },
-    );
+    reply_to(&mut state, &reply, &origin);
     assert_eq!(state.conversation_history.len(), count);
 }
 

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Processes a dialect's text and uploads it to Qdrant.
+# Usage: bin/load-corpus <language> <dialect> <text file or folder>
+#   e.g. bin/load-corpus spanish spanish_argentinian ~/corpora/argentina.txt
+# Processing tags every chunk with the corpus channel's model, set in the corpus processor's own
+# corpus-processor/config/config.yaml (overridden by corpus-processor/config/local.yaml).
+# The upload goes to the Qdrant at QDRANT_URL, using QDRANT_API_KEY, both from .env.
+set -euo pipefail
+
+if [ $# -ne 3 ]; then
+  echo "Usage: bin/load-corpus <language> <dialect> <text file or folder>" >&2
+  exit 1
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+INPUT="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
+cd "$ROOT/corpus-processor"
+
+cargo run --release -- process \
+  --language "$1" --dialect "$2" --input "$INPUT" --output processed
+cargo run --release -- upload --input "processed/$2_enriched.jsonl"

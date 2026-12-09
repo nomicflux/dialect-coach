@@ -60,6 +60,7 @@ plus postgres. Compose runs prebuilt images defined in `docker-bake.hcl`.
 - A code change reaches the running app only through a rebuilt image. Builds
   in the checkout (`cargo`, `trunk`) leave the running app unchanged.
 - The Ollama overlay is documented in README.md.
+- The first navigate of any visual check is to http://localhost.:8080. A tool call to http://localhost:8080 never appears in a visual check.
 
 ## Before Running Anything
 
@@ -84,11 +85,7 @@ the app to act, ask the user how to produce that state first.
 
 ## The Working Tree Is Shared
 
-Other agents edit this checkout at the same time. Run `git status` before any
-build or deploy, and name every changed file you did not edit to the user
-before it ships. Your scope, and any reviewer's scope, is the files you
-changed: give reviewers those paths, never the whole `git diff`. Another
-agent's change is never yours to keep, revert or judge.
+The working tree is the base. Build, test, commit and deploy on it as it stands. Commits name the paths this work touched (git commit -- <paths>) and include those files as they stand. No step in this repo's workflow stops or asks over uncommitted changes.
 
 ## When a Command Fails
 

@@ -22,6 +22,21 @@ where
     pub preamble_builder: &'a F,
 }
 
+impl<'a, F> RetryPromptParams<'a, F>
+where
+    F: Fn(&str, &str) -> String,
+{
+    fn with_error<'b>(&'b self, error_message: &'b str) -> RetryPromptParams<'b, F> {
+        RetryPromptParams {
+            format: self.format.clone(),
+            original_preamble: self.original_preamble,
+            error_message,
+            prompt: self.prompt,
+            preamble_builder: self.preamble_builder,
+        }
+    }
+}
+
 pub fn build_retry_preamble(
     original_preamble: &str,
     error_message: &str,
@@ -91,6 +106,15 @@ enum AttemptFlow {
     Complete(Result<String, anyhow::Error>),
 }
 
+fn failure_error(provider: &str, model: &str, err: &anyhow::Error) -> anyhow::Error {
+    anyhow!(
+        "Completion failed for provider {} model {}: {}",
+        provider,
+        model,
+        err
+    )
+}
+
 fn process_attempt_result(
     usages: &mut Vec<AgentUsage>,
     attempt: usize,
@@ -119,12 +143,7 @@ fn process_attempt_result(
         }
         AttemptResult::Failed(usage, err) => {
             usages.push(usage);
-            AttemptFlow::Complete(Err(anyhow!(
-                "Completion failed for provider {} model {}: {}",
-                provider,
-                model,
-                err
-            )))
+            AttemptFlow::Complete(Err(failure_error(provider, model, &err)))
         }
     }
 }
@@ -370,18 +389,9 @@ impl RetryContext {
         let mut all_usage = Vec::new();
 
         for attempt in 1..=max_retries {
-            let prompt_params_iter = RetryPromptParams {
-                format: prompt_params.format.clone(),
-                original_preamble: prompt_params.original_preamble,
-                error_message: &last_error_message,
-                prompt: prompt_params.prompt,
-                preamble_builder: prompt_params.preamble_builder,
-            };
-            let attempt_params_iter = RetryAttemptParams {
-                attempt,
-                max_retries,
-            };
-            let (result, _response, error_msg_opt, usage) = self
+            let prompt_params_iter = prompt_params.with_error(&last_error_message);
+            let attempt_params_iter = attempt_params(attempt, max_retries);
+            let outcome = self
                 .handle_retry_attempt(
                     &attempt_params_iter,
                     &prompt_params_iter,
@@ -392,21 +402,46 @@ impl RetryContext {
                 )
                 .await?;
 
-            all_usage.extend(usage);
-
-            if let Some(parsed_response) = result {
+            let found = record_attempt(outcome, &mut all_usage, &mut last_error_message);
+            if let Some(parsed_response) = found {
                 return Ok((parsed_response, all_usage));
-            }
-            if let Some(msg) = error_msg_opt {
-                last_error_message = msg;
             }
         }
 
-        Err(anyhow::anyhow!(
-            "Failed to get valid response after {} retry attempts",
-            max_retries
-        ))
+        Err(retries_exhausted(max_retries))
     }
+}
+
+fn attempt_params(attempt: usize, max_retries: usize) -> RetryAttemptParams {
+    RetryAttemptParams {
+        attempt,
+        max_retries,
+    }
+}
+
+/// Keeps an attempt's usage and error message; returns its parsed response, if any.
+fn record_attempt<T>(
+    outcome: (Option<T>, String, Option<String>, Vec<AgentUsage>),
+    all_usage: &mut Vec<AgentUsage>,
+    last_error_message: &mut String,
+) -> Option<T> {
+    let (result, _response, error_msg_opt, usage) = outcome;
+    all_usage.extend(usage);
+
+    if let Some(parsed_response) = result {
+        return Some(parsed_response);
+    }
+    if let Some(msg) = error_msg_opt {
+        *last_error_message = msg;
+    }
+    None
+}
+
+fn retries_exhausted(max_retries: usize) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Failed to get valid response after {} retry attempts",
+        max_retries
+    )
 }
 
 #[cfg(test)]
@@ -470,42 +505,52 @@ mod tests {
         }
     }
 
+    fn attempt_flow(
+        usages: &mut Vec<AgentUsage>,
+        attempt: usize,
+        result: AttemptResult,
+    ) -> AttemptFlow {
+        process_attempt_result(usages, attempt, 3, "stub", "test", result)
+    }
+
+    #[test]
+    fn record_attempt_keeps_usage_and_the_latest_error_until_a_response_parses() {
+        let mut usages = Vec::new();
+        let mut last = "first".to_string();
+        let failed = (
+            None::<u8>,
+            String::new(),
+            Some("second".to_string()),
+            vec![sample_usage(false)],
+        );
+        assert_eq!(record_attempt(failed, &mut usages, &mut last), None);
+        assert_eq!(last, "second");
+        let parsed = (
+            Some(7),
+            String::new(),
+            Some("third".to_string()),
+            vec![sample_usage(true)],
+        );
+        assert_eq!(record_attempt(parsed, &mut usages, &mut last), Some(7));
+        assert_eq!((usages.len(), last.as_str()), (2, "second"));
+    }
+
     #[test]
     fn test_process_attempt_result_sequence() {
         let mut usages = Vec::new();
-        let provider = "stub";
-        let model = "test";
 
-        let flow1 = process_attempt_result(
-            &mut usages,
-            1,
-            3,
-            provider,
-            model,
-            AttemptResult::Retry(sample_usage(false), anyhow!("fail 1")),
-        );
+        let retry1 = AttemptResult::Retry(sample_usage(false), anyhow!("fail 1"));
+        let flow1 = attempt_flow(&mut usages, 1, retry1);
         assert!(matches!(flow1, AttemptFlow::Continue { .. }));
         assert_eq!(usages.len(), 1);
 
-        let flow2 = process_attempt_result(
-            &mut usages,
-            2,
-            3,
-            provider,
-            model,
-            AttemptResult::Retry(sample_usage(true), anyhow!("fail 2")),
-        );
+        let retry2 = AttemptResult::Retry(sample_usage(true), anyhow!("fail 2"));
+        let flow2 = attempt_flow(&mut usages, 2, retry2);
         assert!(matches!(flow2, AttemptFlow::Continue { .. }));
         assert_eq!(usages.len(), 2);
 
-        match process_attempt_result(
-            &mut usages,
-            3,
-            3,
-            provider,
-            model,
-            AttemptResult::Failed(sample_usage(true), anyhow!("fatal")),
-        ) {
+        let failed = AttemptResult::Failed(sample_usage(true), anyhow!("fatal"));
+        match attempt_flow(&mut usages, 3, failed) {
             AttemptFlow::Complete(Err(err)) => {
                 assert!(err.to_string().contains("Completion failed"))
             }

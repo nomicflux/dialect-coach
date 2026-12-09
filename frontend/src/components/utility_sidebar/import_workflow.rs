@@ -96,6 +96,47 @@ fn extract_enrichable_items(
     items
 }
 
+fn type_name(partial: &PartialLearningItem) -> &'static str {
+    match partial {
+        PartialLearningItem::Mistake(_) => "mistake",
+        PartialLearningItem::Explained(_) => "explained",
+        PartialLearningItem::Translated(_) => "translated",
+        PartialLearningItem::Exploratory(_) => "exploratory",
+    }
+}
+
+fn inject_type(value: &mut serde_json::Value, partial: &PartialLearningItem) {
+    // Inject missing "type" field if needed
+    if let Some(obj) = value.as_object_mut()
+        && !obj.contains_key("type")
+    {
+        obj.insert(
+            "type".to_string(),
+            serde_json::Value::String(type_name(partial).to_string()),
+        );
+    }
+}
+
+async fn enrich_item(
+    service: Rc<EnrichmentService>,
+    dialect: dialect_coach_shared::Dialect,
+    partial: PartialLearningItem,
+) -> Result<PartialLearningItem, String> {
+    let req = EnrichRequest {
+        dialect,
+        partial_data: partial.clone(),
+    };
+    match service.enrich_learning_item(req).await {
+        Ok(resp) => {
+            let mut value = resp.enriched_item;
+            inject_type(&mut value, &partial);
+            serde_json::from_value::<PartialLearningItem>(value)
+                .map_err(|e| format!("Parse error: {}", e))
+        }
+        Err(e) => Err(format!("Enrichment error: {}", e)),
+    }
+}
+
 /// Executes enrichment requests in parallel.
 async fn enrich_items_parallel(
     items: Vec<(
@@ -112,36 +153,7 @@ async fn enrich_items_parallel(
         let partial = partial.clone();
         let s_idx = *s_idx;
         let i_idx = *i_idx;
-        async move {
-            let req = EnrichRequest {
-                dialect,
-                partial_data: partial.clone(),
-            };
-            let result = match service.enrich_learning_item(req).await {
-                Ok(resp) => {
-                    let mut value = resp.enriched_item;
-                    // Inject missing "type" field if needed
-                    if let Some(obj) = value.as_object_mut()
-                        && !obj.contains_key("type")
-                    {
-                        let type_str = match &partial {
-                            PartialLearningItem::Mistake(_) => "mistake",
-                            PartialLearningItem::Explained(_) => "explained",
-                            PartialLearningItem::Translated(_) => "translated",
-                            PartialLearningItem::Exploratory(_) => "exploratory",
-                        };
-                        obj.insert(
-                            "type".to_string(),
-                            serde_json::Value::String(type_str.to_string()),
-                        );
-                    }
-                    serde_json::from_value::<PartialLearningItem>(value)
-                        .map_err(|e| format!("Parse error: {}", e))
-                }
-                Err(e) => Err(format!("Enrichment error: {}", e)),
-            };
-            (s_idx, i_idx, result)
-        }
+        async move { (s_idx, i_idx, enrich_item(service, dialect, partial).await) }
     });
 
     futures_util::future::join_all(futures).await

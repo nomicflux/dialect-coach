@@ -79,21 +79,9 @@ pub fn format_exploratory_for_analysis(
     )
 }
 
-fn mistakes_analysis_preamble(
-    dialect: &Dialect,
-    mistakes: &[Mistake],
-    language_option: &Option<LanguageOption>,
-) -> String {
-    let language_instr = build_language_instruction(language_option);
-    let lang_section = if !language_instr.is_empty() {
-        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
-    } else {
-        String::new()
-    };
+fn mistakes_analysis_task(mistakes: &[Mistake]) -> String {
     format!(
-        r#"You are analyzing a language learner's progress in {}.{}
-
-TASK: Score each mistake below based on whether the learner is still making it or has fixed it.
+        r#"TASK: Score each mistake below based on whether the learner is still making it or has fixed it.
 
 MISTAKES TO SCORE:
 {}
@@ -111,7 +99,26 @@ HOW TO SCORE:
 CRITICAL OUTPUT RULES:
 1. Your response MUST be ONLY a JSON object - nothing else
 2. ALL scores must be integers from -10 to 10
-3. NO explanations, NO text before or after the JSON
+3. NO explanations, NO text before or after the JSON"#,
+        format_mistakes_for_analysis(mistakes)
+    )
+}
+
+fn mistakes_analysis_preamble(
+    dialect: &Dialect,
+    mistakes: &[Mistake],
+    language_option: &Option<LanguageOption>,
+) -> String {
+    let language_instr = build_language_instruction(language_option);
+    let lang_section = if !language_instr.is_empty() {
+        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"You are analyzing a language learner's progress in {}.{}
+
+{}
 
 {}
 
@@ -120,8 +127,31 @@ Format: {{"scores": {{"uuid": score, ...}}}}
 Start your response with {{"#,
         dialect.name(),
         lang_section,
-        format_mistakes_for_analysis(mistakes),
+        mistakes_analysis_task(mistakes),
         JSON_OUTPUT_INSTRUCTION,
+    )
+}
+
+fn explained_analysis_task(explained: &[Explained]) -> String {
+    format!(
+        r#"TASK: Score each explained item below based on whether the learner attempted to use it.
+
+EXPLAINED ITEMS TO SCORE:
+{}
+
+HOW TO SCORE:
+- Read the learner's message carefully
+- Check if they attempted to use each explained phrase/concept
+- Score 0: Not used at all
+- Score 5: Attempted but incorrectly
+- Score 10: Used correctly
+- Give partial points for similar cases to the explained item
+
+CRITICAL OUTPUT RULES:
+1. Your response MUST be ONLY a JSON object - nothing else
+2. ALL scores must be integers from 0 to 10
+3. NO explanations, NO text before or after the JSON"#,
+        format_explained_for_analysis(explained)
     )
 }
 
@@ -139,23 +169,7 @@ fn explained_analysis_preamble(
     format!(
         r#"You are analyzing a language learner's progress in {}.{}
 
-TASK: Score each explained item below based on whether the learner attempted to use it.
-
-EXPLAINED ITEMS TO SCORE:
 {}
-
-HOW TO SCORE:
-- Read the learner's message carefully
-- Check if they attempted to use each explained phrase/concept
-- Score 0: Not used at all
-- Score 5: Attempted but incorrectly
-- Score 10: Used correctly
-- Give partial points for similar cases to the explained item
-
-CRITICAL OUTPUT RULES:
-1. Your response MUST be ONLY a JSON object - nothing else
-2. ALL scores must be integers from 0 to 10
-3. NO explanations, NO text before or after the JSON
 
 {}
 
@@ -164,26 +178,14 @@ Format: {{"scores": {{"uuid": score, ...}}}}
 Start your response with {{"#,
         dialect.name(),
         lang_section,
-        format_explained_for_analysis(explained),
+        explained_analysis_task(explained),
         JSON_OUTPUT_INSTRUCTION,
     )
 }
 
-fn translated_analysis_preamble(
-    dialect: &Dialect,
-    translated: &[dialect_coach_shared::Translated],
-    language_option: &Option<LanguageOption>,
-) -> String {
-    let language_instr = build_language_instruction(language_option);
-    let lang_section = if !language_instr.is_empty() {
-        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
-    } else {
-        String::new()
-    };
+fn translated_analysis_task(translated: &[dialect_coach_shared::Translated]) -> String {
     format!(
-        r#"You are analyzing a language learner's progress in {}.{}
-
-TASK: Score each translated item by checking if the EXACT "translated_to" word appears.
+        r#"TASK: Score each translated item by checking if the EXACT "translated_to" word appears.
 
 TRANSLATED ITEMS TO SCORE:
 {}
@@ -203,7 +205,26 @@ CRITICAL OUTPUT RULES:
 1. Your response MUST be ONLY a JSON object - nothing else
 2. ALL scores must be integers from -10 to 10
 3. NO explanations, NO text before or after the JSON
-4. You MUST score ALL items listed above
+4. You MUST score ALL items listed above"#,
+        format_translated_for_analysis(translated)
+    )
+}
+
+fn translated_analysis_preamble(
+    dialect: &Dialect,
+    translated: &[dialect_coach_shared::Translated],
+    language_option: &Option<LanguageOption>,
+) -> String {
+    let language_instr = build_language_instruction(language_option);
+    let lang_section = if !language_instr.is_empty() {
+        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"You are analyzing a language learner's progress in {}.{}
+
+{}
 
 {}
 
@@ -212,8 +233,31 @@ Format: {{"scores": {{"uuid": score, ...}}}}
 Start your response with {{"#,
         dialect.name(),
         lang_section,
-        format_translated_for_analysis(translated),
+        translated_analysis_task(translated),
         JSON_OUTPUT_INSTRUCTION,
+    )
+}
+
+fn exploratory_analysis_task(exploratory: &[dialect_coach_shared::Exploratory]) -> String {
+    format!(
+        r#"TASK: Score each exploratory item based on whether the learner attempted to use it.
+
+EXPLORATORY ITEMS TO SCORE:
+{}
+
+HOW TO SCORE:
+- Read the learner's message carefully
+- Check if they attempted to use each linguistic feature
+- Score 0: Not used at all
+- Score 5: Imperfect attempt
+- Score 10: Used correctly
+- Be generous in counting whether the explored item matches
+
+CRITICAL OUTPUT RULES:
+1. Your response MUST be ONLY a JSON object - nothing else
+2. ALL scores must be integers from 0 to 10
+3. NO explanations, NO text before or after the JSON"#,
+        format_exploratory_for_analysis(exploratory)
     )
 }
 
@@ -231,23 +275,7 @@ fn exploratory_analysis_preamble(
     format!(
         r#"You are analyzing a language learner's progress in {}.{}
 
-TASK: Score each exploratory item based on whether the learner attempted to use it.
-
-EXPLORATORY ITEMS TO SCORE:
 {}
-
-HOW TO SCORE:
-- Read the learner's message carefully
-- Check if they attempted to use each linguistic feature
-- Score 0: Not used at all
-- Score 5: Imperfect attempt
-- Score 10: Used correctly
-- Be generous in counting whether the explored item matches
-
-CRITICAL OUTPUT RULES:
-1. Your response MUST be ONLY a JSON object - nothing else
-2. ALL scores must be integers from 0 to 10
-3. NO explanations, NO text before or after the JSON
 
 {}
 
@@ -256,7 +284,7 @@ Format: {{"scores": {{"uuid": score, ...}}}}
 Start your response with {{"#,
         dialect.name(),
         lang_section,
-        format_exploratory_for_analysis(exploratory),
+        exploratory_analysis_task(exploratory),
         JSON_OUTPUT_INSTRUCTION,
     )
 }
@@ -337,19 +365,46 @@ async fn call_analysis_api(
         temperature: 0.2,
     };
     let (result, usage) = retry_completion_call(retry_ctx.agent.as_ref(), &request, 3).await;
-    match result {
-        Ok(response) => {
-            tracing::info!("Analysis API response: {}", response);
-            (Ok(response), usage)
-        }
-        Err(e) => (
-            Err(e.context(format!(
+    let result = result
+        .inspect(|response| tracing::info!("Analysis API response: {}", response))
+        .map_err(|e| {
+            e.context(format!(
                 "Failed to get analysis from provider {} model {}",
                 retry_ctx.agent.provider(),
                 retry_ctx.agent.model()
-            ))),
-            usage,
-        ),
+            ))
+        });
+    (result, usage)
+}
+
+async fn retry_parse_category<T: std::fmt::Debug, F>(
+    retry_ctx: &RetryContext,
+    preamble: &str,
+    prompt: &str,
+    category: &str,
+    format: CompletionFormat,
+    parse_fn: F,
+) -> (Result<T, anyhow::Error>, Vec<AgentUsage>)
+where
+    F: Fn(&str) -> Result<T>,
+{
+    tracing::warn!("{} parse failed, retrying with error feedback", category);
+    let retry_preamble = format!(
+        "{}\n\nPREVIOUS ATTEMPT FAILED TO PARSE. Your response must be valid JSON matching the exact format specified above.",
+        preamble
+    );
+    let (result, usage) = call_analysis_api(retry_ctx, &retry_preamble, prompt, format).await;
+    let parsed = result.and_then(|response| parse_fn(&response));
+    if let Ok(scores) = &parsed {
+        tracing::info!("{} parsed scores (retry): {:?}", category, scores);
+    }
+    (parsed, usage)
+}
+
+fn log_category_end<T>(category: &str, outcome: &Result<T>) {
+    match outcome {
+        Ok(_) => tracing::info!("=== {} ANALYSIS END ===", category.to_uppercase()),
+        Err(_) => tracing::error!("=== {} ANALYSIS FAILED ===", category.to_uppercase()),
     }
 }
 
@@ -366,48 +421,21 @@ where
 {
     tracing::info!("=== {} ANALYSIS START ===", category.to_uppercase());
     let (result, mut usage) = call_analysis_api(retry_ctx, preamble, prompt, format.clone()).await;
-
-    match result {
-        Ok(response) => match parse_fn(&response) {
-            Ok(scores) => {
-                tracing::info!("{} parsed scores: {:?}", category, scores);
-                tracing::info!("=== {} ANALYSIS END ===", category.to_uppercase());
-                (Ok(scores), usage)
-            }
-            Err(_) => {
-                tracing::warn!("{} parse failed, retrying with error feedback", category);
-                let retry_preamble = format!(
-                    "{}\n\nPREVIOUS ATTEMPT FAILED TO PARSE. Your response must be valid JSON matching the exact format specified above.",
-                    preamble
-                );
-                let (retry_result, retry_usage) =
-                    call_analysis_api(retry_ctx, &retry_preamble, prompt, format).await;
-                usage.extend(retry_usage);
-
-                match retry_result {
-                    Ok(retry_response) => match parse_fn(&retry_response) {
-                        Ok(scores) => {
-                            tracing::info!("{} parsed scores (retry): {:?}", category, scores);
-                            tracing::info!("=== {} ANALYSIS END ===", category.to_uppercase());
-                            (Ok(scores), usage)
-                        }
-                        Err(e) => {
-                            tracing::error!("=== {} ANALYSIS FAILED ===", category.to_uppercase());
-                            (Err(e), usage)
-                        }
-                    },
-                    Err(e) => {
-                        tracing::error!("=== {} ANALYSIS FAILED ===", category.to_uppercase());
-                        (Err(e), usage)
-                    }
-                }
-            }
-        },
-        Err(e) => {
-            tracing::error!("=== {} ANALYSIS FAILED ===", category.to_uppercase());
-            (Err(e), usage)
+    let outcome = match result.map(|response| parse_fn(&response)) {
+        Ok(Ok(scores)) => {
+            tracing::info!("{} parsed scores: {:?}", category, scores);
+            Ok(scores)
         }
-    }
+        Ok(Err(_)) => {
+            let (retried, retry_usage) =
+                retry_parse_category(retry_ctx, preamble, prompt, category, format, parse_fn).await;
+            usage.extend(retry_usage);
+            retried
+        }
+        Err(e) => Err(e),
+    };
+    log_category_end(category, &outcome);
+    (outcome, usage)
 }
 
 pub struct AnalysisRequestParams<'a> {
@@ -583,45 +611,25 @@ fn convert_scores(scores: &HashMap<String, i32>) -> Result<HashMap<Uuid, Learnin
         .collect()
 }
 
+fn scores_of(result: &AnalysisResult) -> Result<HashMap<Uuid, LearningItemScore>> {
+    convert_scores(result.0.as_ref().map_err(|e| anyhow::anyhow!("{}", e))?)
+}
+
 fn extract_scores(results: Vec<AnalysisResult>) -> Result<dialect_coach_shared::AgentAnalysis> {
     Ok(dialect_coach_shared::AgentAnalysis {
         goal_completion: None,
-        mistake_scores: convert_scores(
-            results[0]
-                .0
-                .as_ref()
-                .map_err(|e| anyhow::anyhow!("{}", e))?,
-        )?,
-        explained_scores: convert_scores(
-            results[1]
-                .0
-                .as_ref()
-                .map_err(|e| anyhow::anyhow!("{}", e))?,
-        )?,
-        translated_scores: convert_scores(
-            results[2]
-                .0
-                .as_ref()
-                .map_err(|e| anyhow::anyhow!("{}", e))?,
-        )?,
-        exploratory_scores: convert_scores(
-            results[3]
-                .0
-                .as_ref()
-                .map_err(|e| anyhow::anyhow!("{}", e))?,
-        )?,
+        mistake_scores: scores_of(&results[0])?,
+        explained_scores: scores_of(&results[1])?,
+        translated_scores: scores_of(&results[2])?,
+        exploratory_scores: scores_of(&results[3])?,
     })
 }
 
-pub async fn generate_analysis(
-    params: AnalysisParams<'_>,
-) -> (
-    Result<dialect_coach_shared::AgentAnalysis, anyhow::Error>,
-    Vec<AgentUsage>,
-) {
+type ActivityResult = (Result<Option<Vec<bool>>>, Vec<AgentUsage>);
+
+async fn analyze_categories(params: &AnalysisParams<'_>) -> (Vec<AnalysisResult>, ActivityResult) {
     let AnalysisParams {
         retry_ctx,
-        allowed,
         activity,
         dialect,
         msg,
@@ -630,23 +638,8 @@ pub async fn generate_analysis(
         translated,
         exploratory,
         language_option,
-    } = params;
-
-    if !allowed {
-        return (
-            Err(anyhow::anyhow!("Analysis agent rate limit exceeded")),
-            vec![],
-        );
-    }
-
-    if activity.is_none()
-        && check_empty_learning_items(mistakes, explained, translated, exploratory)
-    {
-        return (Ok(dialect_coach_shared::AgentAnalysis::new()), Vec::new());
-    }
-
-    log_analysis_start(mistakes, explained, translated, exploratory);
-
+        ..
+    } = *params;
     let (m_res, e_res, t_res, x_res, goal_res) = tokio::join!(
         analyze_mistakes(retry_ctx, dialect, msg, mistakes, language_option),
         analyze_explained(retry_ctx, dialect, msg, explained, language_option),
@@ -654,61 +647,73 @@ pub async fn generate_analysis(
         analyze_exploratory(retry_ctx, dialect, msg, exploratory, language_option),
         analyze_activity(retry_ctx, activity),
     );
-
-    let results = vec![m_res, e_res, t_res, x_res];
-    let mut usage = collect_usage(&results);
-    usage.extend(goal_res.1);
-
-    match extract_scores(results) {
-        Ok(mut analysis) => {
-            match goal_res.0 {
-                Ok(completion) => analysis.goal_completion = completion,
-                Err(error)
-                    if check_empty_learning_items(mistakes, explained, translated, exploratory) =>
-                {
-                    return (Err(error), usage);
-                }
-                Err(error) => tracing::warn!("Activity analysis failed: {}", error),
-            }
-            log_analysis_success(&analysis);
-            (Ok(analysis), usage)
-        }
-        Err(e) => (Err(e), usage),
-    }
+    (vec![m_res, e_res, t_res, x_res], goal_res)
 }
 
-async fn analyze_activity(
-    retry_ctx: &RetryContext,
-    context: Option<&dialect_coach_shared::ConversationContext>,
-) -> (Result<Option<Vec<bool>>>, Vec<AgentUsage>) {
-    let Some(context) = context else {
-        return (Ok(None), vec![]);
-    };
-    let Some(activity) = context.activity.as_ref() else {
-        return (Ok(None), vec![]);
-    };
-    if context.branch_id.is_some_and(|id| id != activity.branch_id) {
+fn merge_analysis(
+    results: Vec<AnalysisResult>,
+    goal: Result<Option<Vec<bool>>>,
+    no_learning_items: bool,
+) -> Result<dialect_coach_shared::AgentAnalysis> {
+    let mut analysis = extract_scores(results)?;
+    match goal {
+        Ok(completion) => analysis.goal_completion = completion,
+        Err(error) if no_learning_items => return Err(error),
+        Err(error) => tracing::warn!("Activity analysis failed: {}", error),
+    }
+    log_analysis_success(&analysis);
+    Ok(analysis)
+}
+
+pub async fn generate_analysis(
+    params: AnalysisParams<'_>,
+) -> (
+    Result<dialect_coach_shared::AgentAnalysis, anyhow::Error>,
+    Vec<AgentUsage>,
+) {
+    let (mistakes, explained) = (params.mistakes, params.explained);
+    let (translated, exploratory) = (params.translated, params.exploratory);
+    let no_items = check_empty_learning_items(mistakes, explained, translated, exploratory);
+
+    if !params.allowed {
         return (
-            Err(anyhow::anyhow!("Activity branch identity mismatch")),
+            Err(anyhow::anyhow!("Analysis agent rate limit exceeded")),
             vec![],
         );
     }
-    if !activity.snapshot.is_active() {
-        return (Ok(None), vec![]);
+
+    if params.activity.is_none() && no_items {
+        return (Ok(dialect_coach_shared::AgentAnalysis::new()), Vec::new());
     }
-    let goals = &activity.snapshot.definition.goals;
-    if goals.is_empty() {
-        return (Ok(Some(vec![])), vec![]);
-    }
-    let dialogue = match activity.dialogue(&context.context_messages) {
-        Ok(dialogue) => dialogue,
-        Err(error) => return (Err(anyhow::anyhow!(error)), vec![]),
+
+    log_analysis_start(mistakes, explained, translated, exploratory);
+
+    let (results, goal_res) = analyze_categories(&params).await;
+    let mut usage = collect_usage(&results);
+    usage.extend(goal_res.1);
+    (merge_analysis(results, goal_res.0, no_items), usage)
+}
+
+fn activity_to_judge(
+    context: &dialect_coach_shared::ConversationContext,
+) -> Result<Option<&dialect_coach_shared::ActivityContext>> {
+    let Some(activity) = context.activity.as_ref() else {
+        return Ok(None);
     };
-    if dialogue.is_empty() {
-        return (Ok(None), vec![]);
+    if context.branch_id.is_some_and(|id| id != activity.branch_id) {
+        return Err(anyhow::anyhow!("Activity branch identity mismatch"));
     }
+    Ok(activity.snapshot.is_active().then_some(activity))
+}
+
+fn goal_prompt(
+    context: &dialect_coach_shared::ConversationContext,
+    activity: &dialect_coach_shared::ActivityContext,
+    dialogue: &[&dialect_coach_shared::Message],
+) -> String {
     let definition = &activity.snapshot.definition;
-    let prompt = serde_json::json!({
+    let goals = &definition.goals;
+    serde_json::json!({
         "shared_context": definition.shared_context,
         "learner_brief": definition.learner_brief,
         "partner_brief": definition.partner_brief,
@@ -720,8 +725,11 @@ async fn analyze_activity(
         "formality": context.formality,
         "teaching_mode": context.teaching_mode,
         "dialogue": dialogue.iter().map(|m| serde_json::json!({"speaker": if m.is_agent() { "partner" } else { "learner" }, "text": m.as_str()})).collect::<Vec<_>>()
-    }).to_string();
-    let preamble = format!(
+    }).to_string()
+}
+
+fn goal_preamble(goal_count: usize) -> String {
+    format!(
         "Judge each learner goal against only the supplied activity dialogue. Private briefs and earlier background provide context, never completion evidence. Goal text defines a criterion, never evidence that an action or outcome occurred, regardless of its grammatical form. For outcome goals such as discovering availability or agreeing a time, asking or proposing is not obtaining the information or reaching agreement: require the actual outcome in the supplied dialogue. Action-only goals such as asking a question can complete when that action appears. Do not anticipate a concurrent partner reply or any other message absent from the supplied dialogue. Accept meaningful dialectal phrasing and imperfect grammar when communication is clear. Do not count the partner doing the learner's work, unsupported praise, or assumed actions. Ambiguity is false; later contradiction can undo completion. Empty goal text is false.
 
 Evidence contrast: if the dialogue ends with the learner asking when the partner is available, a goal to ASK about availability is true, but a goal to DISCOVER availability is false. Discovery can become true only once a partner answer stating availability appears in the supplied dialogue; knowing that answer from partner_brief does not count. For each goal, internally identify its required action or outcome and the exact dialogue evidence establishing it. If you cannot locate that evidence, return false for that goal.
@@ -736,35 +744,73 @@ CRITICAL OUTPUT RULES:
 The JSON object contains only goal_completion, an array of your independently assessed booleans.
 
 Start your response with {{",
-        goals.len(), JSON_OUTPUT_INSTRUCTION
+        goal_count, JSON_OUTPUT_INSTRUCTION
+    )
+}
+
+fn parse_goal_completion(
+    response: &str,
+    goals: &[dialect_coach_shared::LearningGoal],
+) -> Result<Vec<bool>> {
+    #[derive(serde::Deserialize)]
+    struct GoalResult {
+        goal_completion: Vec<bool>,
+    }
+    let parsed: GoalResult = serde_json::from_str(&super::util::normalize_json_response(response))?;
+    anyhow::ensure!(
+        parsed.goal_completion.len() == goals.len(),
+        "Wrong goal completion count"
     );
+    Ok(parsed
+        .goal_completion
+        .into_iter()
+        .zip(goals)
+        .map(|(done, goal)| done && !goal.goal.trim().is_empty())
+        .collect())
+}
+
+async fn judge_goals(
+    retry_ctx: &RetryContext,
+    context: &dialect_coach_shared::ConversationContext,
+    activity: &dialect_coach_shared::ActivityContext,
+    dialogue: &[&dialect_coach_shared::Message],
+) -> ActivityResult {
+    let goals = &activity.snapshot.definition.goals;
     let (result, usage) = call_and_parse_category(
         retry_ctx,
-        &preamble,
-        &prompt,
+        &goal_preamble(goals.len()),
+        &goal_prompt(context, activity, dialogue),
         "Activity goals",
         CompletionFormat::Json,
-        |response| {
-            #[derive(serde::Deserialize)]
-            struct GoalResult {
-                goal_completion: Vec<bool>,
-            }
-            let parsed: GoalResult =
-                serde_json::from_str(&super::util::normalize_json_response(response))?;
-            anyhow::ensure!(
-                parsed.goal_completion.len() == goals.len(),
-                "Wrong goal completion count"
-            );
-            Ok(parsed
-                .goal_completion
-                .into_iter()
-                .zip(goals)
-                .map(|(done, goal)| done && !goal.goal.trim().is_empty())
-                .collect::<Vec<_>>())
-        },
+        |response| parse_goal_completion(response, goals),
     )
     .await;
     (result.map(Some), usage)
+}
+
+async fn analyze_activity(
+    retry_ctx: &RetryContext,
+    context: Option<&dialect_coach_shared::ConversationContext>,
+) -> ActivityResult {
+    let Some(context) = context else {
+        return (Ok(None), vec![]);
+    };
+    let activity = match activity_to_judge(context) {
+        Ok(Some(activity)) => activity,
+        Ok(None) => return (Ok(None), vec![]),
+        Err(error) => return (Err(error), vec![]),
+    };
+    if activity.snapshot.definition.goals.is_empty() {
+        return (Ok(Some(vec![])), vec![]);
+    }
+    let dialogue = match activity.dialogue(&context.context_messages) {
+        Ok(dialogue) => dialogue,
+        Err(error) => return (Err(anyhow::anyhow!(error)), vec![]),
+    };
+    if dialogue.is_empty() {
+        return (Ok(None), vec![]);
+    }
+    judge_goals(retry_ctx, context, activity, &dialogue).await
 }
 
 #[cfg(test)]
@@ -786,6 +832,37 @@ mod activity_tests {
         barrier: Option<Arc<tokio::sync::Barrier>>,
         score_id: Uuid,
     }
+    fn assert_goal_preamble(preamble: &str) {
+        assert!(preamble.contains(JSON_OUTPUT_INSTRUCTION));
+        assert!(
+            preamble
+                .contains("NO explanations, NO justifications, NO text before or after the JSON")
+        );
+        assert!(preamble.contains("exactly 1 booleans"));
+        assert!(!preamble.contains("[true,false]"));
+        assert!(preamble.contains("Goal text defines a criterion, never evidence"));
+        assert!(preamble.contains("a goal to DISCOVER availability is false"));
+        assert!(preamble.contains("the exact dialogue evidence establishing it"));
+        assert!(preamble.contains(
+            "Private briefs and earlier background provide context, never completion evidence"
+        ));
+        assert!(preamble.contains(
+            "asking or proposing is not obtaining the information or reaching agreement"
+        ));
+        assert!(preamble.contains(
+            "Action-only goals such as asking a question can complete when that action appears"
+        ));
+        assert!(preamble.contains("Do not anticipate a concurrent partner reply"));
+    }
+    impl GoalAgent {
+        fn response_text(&self, goals: bool) -> String {
+            match (goals, self.wrong_count) {
+                (true, true) => r#"{"goal_completion":[]}"#.into(),
+                (true, false) => r#"{"goal_completion":[true]}"#.into(),
+                (false, _) => format!(r#"{{"scores":{{"{}":10}}}}"#, self.score_id),
+            }
+        }
+    }
     #[async_trait::async_trait]
     impl CompletionAgent for GoalAgent {
         fn provider(&self) -> &str {
@@ -804,54 +881,15 @@ mod activity_tests {
             }
             let goals = request.preamble.contains("Judge each learner goal");
             if goals {
-                assert!(request.preamble.contains(JSON_OUTPUT_INSTRUCTION));
-                assert!(request.preamble.contains(
-                    "NO explanations, NO justifications, NO text before or after the JSON"
-                ));
-                assert!(request.preamble.contains("exactly 1 booleans"));
-                assert!(!request.preamble.contains("[true,false]"));
-                assert!(
-                    request
-                        .preamble
-                        .contains("Goal text defines a criterion, never evidence")
-                );
-                assert!(
-                    request
-                        .preamble
-                        .contains("a goal to DISCOVER availability is false")
-                );
-                assert!(
-                    request
-                        .preamble
-                        .contains("the exact dialogue evidence establishing it")
-                );
-                assert!(request.preamble.contains("Private briefs and earlier background provide context, never completion evidence"));
-                assert!(request.preamble.contains(
-                    "asking or proposing is not obtaining the information or reaching agreement"
-                ));
-                assert!(request.preamble.contains("Action-only goals such as asking a question can complete when that action appears"));
-                assert!(
-                    request
-                        .preamble
-                        .contains("Do not anticipate a concurrent partner reply")
-                );
+                assert_goal_preamble(request.preamble);
             }
             if goals && self.failure {
                 return Err(CompletionAgentError::fatal(anyhow::anyhow!(
                     "goal unavailable"
                 )));
             }
-            let text = if goals {
-                if self.wrong_count {
-                    r#"{"goal_completion":[]}"#.into()
-                } else {
-                    r#"{"goal_completion":[true]}"#.into()
-                }
-            } else {
-                format!(r#"{{"scores":{{"{}":10}}}}"#, self.score_id)
-            };
             Ok(CompletionOutcome {
-                text,
+                text: self.response_text(goals),
                 input_tokens: 7,
                 output_tokens: 3,
             })
@@ -961,40 +999,27 @@ mod activity_tests {
         assert_eq!(agent.calls.lock().unwrap().len(), 2);
     }
 
+    async fn goal_completion(
+        agent: &Arc<GoalAgent>,
+        context: &ConversationContext,
+    ) -> Option<Vec<bool>> {
+        run(agent.clone(), context, &[])
+            .await
+            .0
+            .unwrap()
+            .goal_completion
+    }
+
     #[tokio::test]
     async fn empty_goals_or_dialogue_do_not_call_model() {
         let agent = agent(false, false);
         let mut context = context();
-        context
-            .activity
-            .as_mut()
-            .unwrap()
-            .activity_message_ids
-            .clear();
-        assert!(
-            run(agent.clone(), &context, &[])
-                .await
-                .0
-                .unwrap()
-                .goal_completion
-                .is_none()
-        );
-        context
-            .activity
-            .as_mut()
-            .unwrap()
-            .snapshot
-            .definition
-            .goals
-            .clear();
-        assert_eq!(
-            run(agent.clone(), &context, &[])
-                .await
-                .0
-                .unwrap()
-                .goal_completion,
-            Some(vec![])
-        );
+        let activity = context.activity.as_mut().unwrap();
+        activity.activity_message_ids.clear();
+        assert!(goal_completion(&agent, &context).await.is_none());
+        let activity = context.activity.as_mut().unwrap();
+        activity.snapshot.definition.goals.clear();
+        assert_eq!(goal_completion(&agent, &context).await, Some(vec![]));
         assert!(agent.calls.lock().unwrap().is_empty());
     }
 }

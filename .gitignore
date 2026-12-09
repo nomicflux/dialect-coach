@@ -1,6 +1,5 @@
 /target
 **/target/*
-Cargo.lock
 
 # WASM build outputs
 /frontend/pkg
@@ -28,6 +27,13 @@ Cargo.lock
 
 .env
 .*key
+
+# This machine's overrides of config/config.yaml
+/config/local.yaml
+# This machine's test accounts for Claude's in-app checks
+/config/test-accounts.yaml
+# This machine's overrides of corpus-processor/config/config.yaml
+/corpus-processor/config/local.yaml
 
 # IDE
 .idea/

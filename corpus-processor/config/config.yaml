@@ -1,0 +1,14 @@
+# The corpus processor's settings. It is a separate tool from the app and reads only this file,
+# with the values of an uncommitted config/local.yaml beside it, written the same way, replacing
+# its own.
+llm:
+  providers:
+    openai:
+      driver: openai
+      model: "gpt-5.4"
+      reasoning_budget: 512
+  channels:
+    corpus:
+      provider: openai
+      model: gpt-5-nano
+      reasoning_effort: minimal

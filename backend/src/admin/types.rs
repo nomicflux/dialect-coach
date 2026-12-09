@@ -68,9 +68,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_admin_status_response_serialization() {
-        let response = AdminStatusResponse {
+    fn sample_status_response() -> AdminStatusResponse {
+        AdminStatusResponse {
             timestamp: "2025-10-31T12:00:00Z".to_string(),
             anthropic: AnthropicStats {
                 uncached_input_tokens: Some(1000),
@@ -88,7 +87,13 @@ mod tests {
                 reset_date: "2025-11-01T00:00:00Z".to_string(),
             }),
             qdrant: Err("Collection `x` doesn't exist".to_string()),
-        };
+        }
+    }
+
+    #[test]
+    fn test_admin_status_response_serialization() {
+        let response = sample_status_response();
+
         let json = serde_json::to_string(&response).unwrap();
         let deserialized: AdminStatusResponse = serde_json::from_str(&json).unwrap();
         assert_eq!(response.timestamp, deserialized.timestamp);

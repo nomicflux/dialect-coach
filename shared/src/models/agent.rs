@@ -556,30 +556,53 @@ mod tests {
         assert_eq!(response.explained, None);
     }
 
+    fn uuid_for(name: &str) -> uuid::Uuid {
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes())
+    }
+
+    fn mistake_json(id: uuid::Uuid) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "specific_mistake": "hablar",
+            "correction": "habla",
+            "mistake_category": {"type": "spelling_error", "context": "habla"}
+        })
+    }
+
+    fn explained_json(id: uuid::Uuid) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "new_phrase": "órale",
+            "explanation": "Mexican slang"
+        })
+    }
+
+    fn translated_json(id: uuid::Uuid) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "translated_word": "hello",
+            "translated_to": "hola"
+        })
+    }
+
+    fn exploratory_json(id: uuid::Uuid) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "point_to_try": "Use subjunctive",
+            "instructions_for_use": "Try it"
+        })
+    }
+
     #[test]
     fn test_agent_response_deserialization_with_all_fields() {
-        let test_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "hablar".as_bytes());
-        let test_id2 = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "órale".as_bytes());
-        let json = format!(
-            r#"{{
+        let test_id = uuid_for("hablar");
+        let test_id2 = uuid_for("órale");
+        let json = serde_json::json!({
             "response": "Hello",
-            "mistakes": [[{{
-                "id": "{}",
-                "specific_mistake": "hablar",
-                "correction": "habla",
-                "mistake_category": {{
-                    "type": "spelling_error",
-                    "context": "habla"
-                }}
-            }}, 0]],
-            "explained": [[{{
-                "id": "{}",
-                "new_phrase": "órale",
-                "explanation": "Mexican slang"
-            }}, 0]]
-        }}"#,
-            test_id, test_id2
-        );
+            "mistakes": [[mistake_json(test_id), 0]],
+            "explained": [[explained_json(test_id2), 0]]
+        })
+        .to_string();
 
         let response: AgentResponse = serde_json::from_str(&json).unwrap();
 
@@ -948,39 +971,17 @@ mod tests {
 
     #[test]
     fn test_agent_response_deserialization_all_four_types() {
-        let mistake_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "hablar".as_bytes());
-        let explained_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "órale".as_bytes());
-        let translated_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "hello".as_bytes());
-        let exploratory_id =
-            uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, "Use subjunctive".as_bytes());
+        let translated_id = uuid_for("hello");
+        let exploratory_id = uuid_for("Use subjunctive");
 
-        let json = format!(
-            r#"{{
+        let json = serde_json::json!({
             "response": "Hello",
-            "mistakes": [[{{
-                "id": "{}",
-                "specific_mistake": "hablar",
-                "correction": "habla",
-                "mistake_category": {{"type": "spelling_error", "context": "habla"}}
-            }}, 0]],
-            "explained": [[{{
-                "id": "{}",
-                "new_phrase": "órale",
-                "explanation": "Mexican slang"
-            }}, 0]],
-            "translated": [[{{
-                "id": "{}",
-                "translated_word": "hello",
-                "translated_to": "hola"
-            }}, 0]],
-            "exploratory": [[{{
-                "id": "{}",
-                "point_to_try": "Use subjunctive",
-                "instructions_for_use": "Try it"
-            }}, 0]]
-        }}"#,
-            mistake_id, explained_id, translated_id, exploratory_id
-        );
+            "mistakes": [[mistake_json(uuid_for("hablar")), 0]],
+            "explained": [[explained_json(uuid_for("órale")), 0]],
+            "translated": [[translated_json(translated_id), 0]],
+            "exploratory": [[exploratory_json(exploratory_id), 0]]
+        })
+        .to_string();
 
         let response: AgentResponse = serde_json::from_str(&json).unwrap();
         assert_eq!(response.response, "Hello");

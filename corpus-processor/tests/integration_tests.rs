@@ -83,6 +83,10 @@ mod tests {
             println!("Document {}: {}", i, doc.content);
         }
 
+        assert_loaded_lines(&documents);
+    }
+
+    fn assert_loaded_lines(documents: &[DialectDocument]) {
         // Text files load each line as a separate document
         assert_eq!(
             documents.len(),
@@ -98,7 +102,7 @@ mod tests {
         );
 
         // Verify all documents have correct dialect
-        for doc in &documents {
+        for doc in documents {
             assert_eq!(doc.dialect, Dialect::ArabicEgyptian);
         }
 
@@ -113,33 +117,45 @@ mod tests {
         );
     }
 
+    fn embedded_doc(content: String, value: f32) -> DialectDocument {
+        let mut doc = DialectDocument::new(content, Dialect::ArabicEgyptian, None);
+        doc.embedding = vec![value; 768]; // Realistic embedding size
+        doc
+    }
+
+    fn to_jsonl(docs: &[DialectDocument]) -> String {
+        let lines: Vec<_> = docs
+            .iter()
+            .map(|doc| serde_json::to_string(doc).expect("Failed to serialize document"))
+            .collect();
+        lines.join("\n")
+    }
+
+    fn printed_jsonl(docs: &[DialectDocument]) -> String {
+        let jsonl = to_jsonl(docs);
+        for line in jsonl.lines() {
+            println!("JSON line: {}", line);
+        }
+        jsonl
+    }
+
     #[test]
     fn test_jsonl_save_format() {
         let temp_dir = tempdir().expect("Failed to create temp dir");
 
         // Create test documents with embeddings
-        let mut docs = vec![];
-        for i in 0..3 {
-            let mut doc = DialectDocument::new(
-                format!("Test document {} with Arabic: مرحبا", i),
-                Dialect::ArabicEgyptian,
-                None,
-            );
-            doc.embedding = vec![0.1 * i as f32; 768]; // Realistic embedding size
-            docs.push(doc);
-        }
+        let docs: Vec<_> = (0..3)
+            .map(|i| {
+                embedded_doc(
+                    format!("Test document {} with Arabic: مرحبا", i),
+                    0.1 * i as f32,
+                )
+            })
+            .collect();
 
         // Manually save in JSONL format (like save_documents should do)
         let jsonl_path = temp_dir.path().join("test.jsonl");
-        let mut lines = Vec::new();
-
-        for doc in &docs {
-            let json = serde_json::to_string(doc).expect("Failed to serialize document");
-            lines.push(json);
-            println!("JSON line: {}", lines.last().unwrap());
-        }
-
-        fs::write(&jsonl_path, lines.join("\n")).expect("Failed to write JSONL");
+        fs::write(&jsonl_path, printed_jsonl(&docs)).expect("Failed to write JSONL");
 
         // Verify file format
         let saved_content = fs::read_to_string(&jsonl_path).expect("Failed to read JSONL");
@@ -196,29 +212,16 @@ mod tests {
 
         let temp_dir = tempdir().expect("Failed to create temp dir");
 
-        let mut docs = vec![];
-        for i in 0..2 {
-            let mut doc = DialectDocument::new(
-                format!("Arabic test {}: مرحبا", i),
-                Dialect::ArabicEgyptian,
-                None,
-            );
-            doc.embedding = vec![0.5; 768];
-            docs.push(doc);
-        }
+        let docs: Vec<_> = (0..2)
+            .map(|i| embedded_doc(format!("Arabic test {}: مرحبا", i), 0.5))
+            .collect();
 
         // We'll test the format the function should produce
         let expected_filename = format!("{}.jsonl", Dialect::ArabicEgyptian.id());
         let expected_path = temp_dir.path().join(&expected_filename);
 
         // Manually create what save_documents should create
-        let mut lines = Vec::new();
-        for doc in &docs {
-            let json = serde_json::to_string(doc).expect("Failed to serialize");
-            lines.push(json);
-        }
-
-        fs::write(&expected_path, lines.join("\n")).expect("Failed to write");
+        fs::write(&expected_path, to_jsonl(&docs)).expect("Failed to write");
 
         // Verify the output
         let saved = fs::read_to_string(&expected_path).expect("Failed to read");

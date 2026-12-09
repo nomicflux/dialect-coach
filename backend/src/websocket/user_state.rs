@@ -48,10 +48,22 @@ pub async fn update_and_save_usage(
         24,
     );
 
+    add_secondary_usage(&mut usage_stats, &user_id, agent_usage, now);
+
+    log_total_usage(&user_id, &usage_stats);
+    save_usage_and_notify(state, usage_stats, user_id).await;
+}
+
+fn add_secondary_usage(
+    usage_stats: &mut dialect_coach_shared::UsageStats,
+    user_id: &Uuid,
+    agent_usage: &AgentUsageStats,
+    now: i64,
+) {
     if !agent_usage.learning_usage.is_empty() {
-        log_learning_usage(&user_id, &agent_usage.learning_usage);
+        log_learning_usage(user_id, &agent_usage.learning_usage);
         crate::usage_tracker::add_learning_usage(
-            &mut usage_stats,
+            usage_stats,
             agent_usage.learning_usage.clone(),
             now,
             24,
@@ -59,17 +71,14 @@ pub async fn update_and_save_usage(
     }
 
     if !agent_usage.analysis_usage.is_empty() {
-        log_analysis_usage(&user_id, &agent_usage.analysis_usage);
+        log_analysis_usage(user_id, &agent_usage.analysis_usage);
         crate::usage_tracker::add_analysis_usage(
-            &mut usage_stats,
+            usage_stats,
             agent_usage.analysis_usage.clone(),
             now,
             24,
         );
     }
-
-    log_total_usage(&user_id, &usage_stats);
-    save_usage_and_notify(state, usage_stats, user_id).await;
 }
 
 fn log_response_usage(

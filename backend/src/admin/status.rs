@@ -1,4 +1,5 @@
 use crate::admin;
+use crate::qdrant_service::QdrantService;
 use crate::state::AppState;
 use axum::{Json, extract::State};
 use chrono::Utc;
@@ -11,7 +12,7 @@ pub async fn get_admin_status(
     let anthropic = fetch_anthropic_stats().await;
 
     let elevenlabs = fetch_elevenlabs_stats().await;
-    let qdrant = error_text(admin::qdrant_monitor::get_qdrant_stats(&state.qdrant).await);
+    let qdrant = qdrant_stats(state.qdrant.as_deref()).await;
 
     Json(admin::types::AdminStatusResponse {
         timestamp,
@@ -24,6 +25,13 @@ pub async fn get_admin_status(
 /// The stats, or the full error chain for the dashboard to show.
 fn error_text<T>(stats: anyhow::Result<T>) -> Result<T, String> {
     stats.map_err(|e| format!("{:#}", e))
+}
+
+async fn qdrant_stats(qdrant: Option<&QdrantService>) -> Result<admin::types::QdrantStats, String> {
+    match qdrant {
+        Some(qdrant) => error_text(admin::qdrant_monitor::get_qdrant_stats(qdrant).await),
+        None => Err("Qdrant disabled in the configuration".to_string()),
+    }
 }
 
 async fn fetch_elevenlabs_stats() -> Result<admin::types::ElevenLabsStats, String> {
@@ -70,5 +78,13 @@ mod tests {
             "count failed: Collection `x` doesn't exist"
         );
         assert_eq!(error_text(Ok(7)), Ok(7));
+    }
+
+    #[tokio::test]
+    async fn disabled_qdrant_reports_why_it_has_no_stats() {
+        assert_eq!(
+            qdrant_stats(None).await.unwrap_err(),
+            "Qdrant disabled in the configuration"
+        );
     }
 }

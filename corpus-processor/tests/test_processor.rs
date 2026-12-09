@@ -79,8 +79,12 @@ mod tests {
 
         let chunked = chunk_documents(documents, &config).unwrap();
 
+        assert_formality_preserved(&chunked);
+    }
+
+    fn assert_formality_preserved(chunked: &[DialectDocument]) {
         // Verify formality is preserved
-        for chunk in &chunked {
+        for chunk in chunked {
             match chunk.dialect {
                 Dialect::ArabicEgyptian => {
                     assert_eq!(chunk.formality, Some(Formality::Slang));

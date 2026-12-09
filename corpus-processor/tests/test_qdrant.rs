@@ -134,31 +134,23 @@ mod tests {
         assert!(payload_map.contains_key("formality"));
 
         // Verify actual values - extract string values from qdrant Value type
-        if let Some(qdrant_client::qdrant::Value {
-            kind: Some(qdrant_client::qdrant::value::Kind::StringValue(content)),
-        }) = payload_map.get("content")
-        {
-            assert_eq!(content, "Test content");
-        } else {
-            panic!("Expected content to be a string value");
-        }
+        assert_string_value(&payload_map, "content", "Test content");
+        assert_string_value(&payload_map, "dialect", "arabic_egyptian");
+        assert_string_value(&payload_map, "formality", "Formal");
+    }
 
+    fn assert_string_value(
+        payload_map: &std::collections::HashMap<String, qdrant_client::qdrant::Value>,
+        key: &str,
+        expected: &str,
+    ) {
         if let Some(qdrant_client::qdrant::Value {
-            kind: Some(qdrant_client::qdrant::value::Kind::StringValue(dialect)),
-        }) = payload_map.get("dialect")
+            kind: Some(qdrant_client::qdrant::value::Kind::StringValue(actual)),
+        }) = payload_map.get(key)
         {
-            assert_eq!(dialect, "arabic_egyptian");
+            assert_eq!(actual, expected);
         } else {
-            panic!("Expected dialect to be a string value");
-        }
-
-        if let Some(qdrant_client::qdrant::Value {
-            kind: Some(qdrant_client::qdrant::value::Kind::StringValue(formality)),
-        }) = payload_map.get("formality")
-        {
-            assert_eq!(formality, "Formal");
-        } else {
-            panic!("Expected formality to be a string value");
+            panic!("Expected {key} to be a string value");
         }
     }
 

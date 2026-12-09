@@ -83,55 +83,65 @@ fn test_cli_process_missing_input() {
         .stderr(predicate::str::contains("input"));
 }
 
+const INVALID_CASES: [(&str, &str, &str); 3] = [
+    (
+        "Kiswahili",
+        "swahili_nairobi",
+        "Invalid language 'Kiswahili'",
+    ),
+    (
+        "arabic",
+        "invalid_dialect",
+        "Invalid dialect 'invalid_dialect'",
+    ),
+    (
+        "arabic",
+        "japanese_tokyo",
+        "Dialect 'japanese_tokyo' belongs to japanese, not 'arabic'",
+    ),
+];
+
+fn invalid_stderr(directory: &Path, language: &str, dialect: &str, error: &str) -> String {
+    let assertion = cargo_bin_cmd!("corpus-processor")
+        .current_dir(directory)
+        .args([
+            "process",
+            "--language",
+            language,
+            "--dialect",
+            dialect,
+            "--input",
+            "missing.txt",
+            "--config",
+            "missing.yaml",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(error));
+    String::from_utf8(assertion.get_output().stderr.clone()).unwrap()
+}
+
+fn assert_valid_choices(language: &str, stderr: &str) {
+    if language == "arabic" {
+        assert!(stderr.contains("Valid dialects for 'arabic':"));
+        for dialect in Dialect::all_dialects_for_language(Language::Arabic) {
+            assert!(stderr.contains(dialect.id()));
+        }
+    } else {
+        assert!(stderr.contains("Valid languages:"));
+        for language in Language::all() {
+            let id = serde_json::to_value(language).unwrap();
+            assert!(stderr.contains(id.as_str().unwrap()));
+        }
+    }
+}
+
 #[test]
 fn invalid_language_and_dialect_fail_before_configuration_or_input() {
     let directory = tempdir().unwrap();
-    for (language, dialect, error) in [
-        (
-            "Kiswahili",
-            "swahili_nairobi",
-            "Invalid language 'Kiswahili'",
-        ),
-        (
-            "arabic",
-            "invalid_dialect",
-            "Invalid dialect 'invalid_dialect'",
-        ),
-        (
-            "arabic",
-            "japanese_tokyo",
-            "Dialect 'japanese_tokyo' belongs to japanese, not 'arabic'",
-        ),
-    ] {
-        let assertion = cargo_bin_cmd!("corpus-processor")
-            .current_dir(directory.path())
-            .args([
-                "process",
-                "--language",
-                language,
-                "--dialect",
-                dialect,
-                "--input",
-                "missing.txt",
-                "--config",
-                "missing.yaml",
-            ])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(error));
-        let stderr = std::str::from_utf8(&assertion.get_output().stderr).unwrap();
-        if language == "arabic" {
-            assert!(stderr.contains("Valid dialects for 'arabic':"));
-            for dialect in Dialect::all_dialects_for_language(Language::Arabic) {
-                assert!(stderr.contains(dialect.id()));
-            }
-        } else {
-            assert!(stderr.contains("Valid languages:"));
-            for language in Language::all() {
-                let id = serde_json::to_value(language).unwrap();
-                assert!(stderr.contains(id.as_str().unwrap()));
-            }
-        }
+    for (language, dialect, error) in INVALID_CASES {
+        let stderr = invalid_stderr(directory.path(), language, dialect, error);
+        assert_valid_choices(language, &stderr);
         assert!(!directory.path().join("output").exists());
     }
 }
@@ -159,20 +169,19 @@ fn test_cli_process_nonexistent_input() {
     assert!(!directory.path().join("output").exists());
 }
 
-#[test]
-fn process_defaults_to_working_directory_configuration() {
-    let directory = tempdir().unwrap();
-    fs::write(
-        directory.path().join("config.yaml"),
-        r#"llm:
+const LOCAL_CONFIG: &str = r#"llm:
   default_provider: local
   providers:
     local:
       driver: ollama
       model: test-tagger
-"#,
-    )
-    .unwrap();
+"#;
+
+#[test]
+fn process_defaults_to_working_directory_configuration() {
+    let directory = tempdir().unwrap();
+    fs::create_dir(directory.path().join("config")).unwrap();
+    fs::write(directory.path().join("config/config.yaml"), LOCAL_CONFIG).unwrap();
 
     let mut cmd = cargo_bin_cmd!("corpus-processor");
     cmd.current_dir(directory.path()).args([

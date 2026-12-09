@@ -1,7 +1,7 @@
 use crate::agent_service::util;
 use dialect_coach_shared::Dialect;
 
-pub fn build_planning_system_prompt_yaml(dialect: Dialect) -> String {
+fn constraints_section(dialect: Dialect) -> String {
     format!(
         "# CURRICULUM DESIGNER INSTRUCTIONS
         You are an expert curriculum designer. Your task is to convert raw text into a structured language learning path for {}.
@@ -18,7 +18,12 @@ pub fn build_planning_system_prompt_yaml(dialect: Dialect) -> String {
            - Ignore filler text, introductions, or irrelevant digressions.
         4. **Mutual Exclusivity**: A step MUST be EITHER a 'Learning Step' (containing `learning_content`) OR a 'Review Step' (containing `review_steps`). It CANNOT be both.
 
-        # PROCESS (STEP-BY-STEP)
+",
+        dialect
+    )
+}
+
+const PLANNING_PROCESS_AND_FIELDS: &str = "        # PROCESS (STEP-BY-STEP)
         1. **Analyze**: Read the text and identify the main topic and dialect nuances.
         2. **Extract**: Identify specific phrases taught (Vocab) and rules explained (Grammar).
         3. **Segment**: Group these items into logical 'Learning Steps' (max 10 items each).
@@ -36,7 +41,11 @@ pub fn build_planning_system_prompt_yaml(dialect: Dialect) -> String {
         - **review_steps**: EXACT titles of previous steps to review.
 
         
-        # OUTPUT SCHEMA
+";
+
+fn schema_section(dialect: Dialect) -> String {
+    format!(
+        "        # OUTPUT SCHEMA
         {}
         The example below shows the structure only. Use the supplied source text for the title, vocabulary, and grammar.
         title: \"Verbs with Con\"
@@ -54,9 +63,17 @@ pub fn build_planning_system_prompt_yaml(dialect: Dialect) -> String {
             review_steps: 
               - \"Part 1: Basic Usage\"
         ",
-        dialect,
         util::YAML_OUTPUT_INSTRUCTION,
         dialect.id()
+    )
+}
+
+pub fn build_planning_system_prompt_yaml(dialect: Dialect) -> String {
+    format!(
+        "{}{}{}",
+        constraints_section(dialect),
+        PLANNING_PROCESS_AND_FIELDS,
+        schema_section(dialect)
     )
 }
 

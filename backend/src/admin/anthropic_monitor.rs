@@ -67,25 +67,17 @@ fn sum_token_usage(usage_data: &Value) -> (u64, u64, u64, u64) {
 
     if let Some(buckets) = buckets {
         for bucket in buckets {
-            uncached += bucket
-                .get("input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            cached += bucket
-                .get("cache_read_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            cache_creation += bucket
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            output += bucket
-                .get("output_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
+            uncached += bucket_tokens(bucket, "input_tokens");
+            cached += bucket_tokens(bucket, "cache_read_input_tokens");
+            cache_creation += bucket_tokens(bucket, "cache_creation_input_tokens");
+            output += bucket_tokens(bucket, "output_tokens");
         }
     }
     (uncached, cached, cache_creation, output)
+}
+
+fn bucket_tokens(bucket: &Value, key: &str) -> u64 {
+    bucket.get(key).and_then(|v| v.as_u64()).unwrap_or(0)
 }
 
 fn sum_costs(cost_data: &Value) -> f64 {

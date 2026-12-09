@@ -1,7 +1,7 @@
 pub mod prompt;
 
 use crate::agent_service::retry;
-use crate::agent_service::util::normalize_yaml_response;
+use crate::agent_service::util::{GenerationConfig, normalize_yaml_response};
 use anyhow::{Context, Result};
 use dialect_coach_shared::Dialect;
 use dialect_coach_shared::models::plan::import::SimpleImportLanguagePlan;
@@ -38,99 +38,97 @@ impl PlanGenerator {
     ) -> Result<SimpleImportLanguagePlan> {
         let system_prompt = prompt::build_planning_system_prompt_yaml(dialect);
         let user_prompt = prompt::build_planning_user_prompt_yaml(text);
-
-        let config = crate::agent_service::util::GenerationConfig {
-            max_tokens: 4096,
-            temperature: 0.1,
-        };
-
         let request = CompletionRequest {
             format: plan_format(dialect),
             preamble: &system_prompt,
             prompt: &user_prompt,
             history: &[],
-            max_tokens: config.max_tokens,
-            temperature: config.temperature,
+            max_tokens: PLAN_CONFIG.max_tokens,
+            temperature: PLAN_CONFIG.temperature,
         };
 
         // Step 1: Initial (standard) completion call
-        let (initial_result, _) =
-            retry::retry_completion_call(self.agent.as_ref(), &request, 3).await;
-
-        let response = match initial_result {
-            Ok(r) => r,
-            Err(e) => return Err(e).context("Failed to generate plan after initial retries"),
-        };
+        let response = self.initial_plan_response(&request).await?;
 
         // Step 2: Try parsing
         match try_parse_plan_output_yaml(&response) {
             Ok(plan) => {
-                tracing::info!(
-                    "Plan generation successful: '{}' ({} steps) for dialect {:?}",
-                    plan.title,
-                    plan.steps.len(),
-                    plan.dialect
-                );
+                log_plan("Plan generation successful", &plan);
                 Ok(plan)
             }
             // Step 3: On parse failure, enter tracked retry loop with feedback
-            Err(e) => {
-                let error_msg = format!("{}", e);
-                tracing::warn!(
-                    "Plan parsing failed, entering feedback loop. Error: {}",
-                    error_msg
-                );
-
-                let retry_ctx = retry::RetryContext {
-                    agent: self.agent.clone(),
-                };
-
-                let preamble_builder = |original: &str, error: &str| {
-                    build_retry_planning_preamble_yaml(original, error)
-                };
-
-                let retry_params = retry::RetryPromptParams {
-                    format: request.format.clone(),
-                    original_preamble: &system_prompt,
-                    error_message: &error_msg,
-                    prompt: &user_prompt,
-                    preamble_builder: &preamble_builder,
-                };
-
-                // We need to define these closures here to satisfy the retry interface
-                let parse_fn = |resp: &str| try_parse_plan_output_yaml(resp);
-                let log_success = |plan: &SimpleImportLanguagePlan| {
-                    tracing::info!(
-                        "Retry plan generation successful: '{}' ({} steps) for dialect {:?}",
-                        plan.title,
-                        plan.steps.len(),
-                        plan.dialect
-                    );
-                };
-
-                let (plan, _) = retry_ctx.retry_with_error_feedback_tracked(
-                    &retry_params,
-                    &[],
-                    &config,
-                    &parse_fn,
-                    &log_success,
-                ).await.map_err(|retry_err| {
-                    tracing::error!(
-                        "Plan generation failed after feedback loop.\nPREAMBLE:\n{}\n\nERROR:\n{:?}",
-                        system_prompt,
-                        retry_err
-                    );
-                    retry_err
-                })?;
-
-                Ok(plan)
-            }
+            Err(e) => self.retry_plan(&e, &request).await,
         }
+    }
+
+    async fn initial_plan_response(&self, request: &CompletionRequest<'_>) -> Result<String> {
+        let (result, _) = retry::retry_completion_call(self.agent.as_ref(), request, 3).await;
+        result.context("Failed to generate plan after initial retries")
+    }
+
+    async fn retry_plan(
+        &self,
+        error: &anyhow::Error,
+        request: &CompletionRequest<'_>,
+    ) -> Result<SimpleImportLanguagePlan> {
+        let error_msg = error.to_string();
+        log_plan_parse_failure(&error_msg);
+        let retry_ctx = retry::RetryContext {
+            agent: self.agent.clone(),
+        };
+        let retry_params = retry::RetryPromptParams {
+            format: request.format.clone(),
+            original_preamble: request.preamble,
+            error_message: &error_msg,
+            prompt: request.prompt,
+            preamble_builder: &build_retry_planning_preamble_yaml,
+        };
+        let (plan, _) = retry_ctx
+            .retry_with_error_feedback_tracked(
+                &retry_params,
+                &[],
+                &PLAN_CONFIG,
+                &try_parse_plan_output_yaml,
+                &|plan| log_plan("Retry plan generation successful", plan),
+            )
+            .await
+            .inspect_err(|e| log_plan_failure(request.preamble, e))?;
+        Ok(plan)
     }
 }
 
-fn plan_format(dialect: Dialect) -> CompletionFormat {
-    let item = schemars::json_schema!({
+const PLAN_CONFIG: GenerationConfig = GenerationConfig {
+    max_tokens: 4096,
+    temperature: 0.1,
+};
+
+fn log_plan(label: &str, plan: &SimpleImportLanguagePlan) {
+    tracing::info!(
+        "{}: '{}' ({} steps) for dialect {:?}",
+        label,
+        plan.title,
+        plan.steps.len(),
+        plan.dialect
+    );
+}
+
+fn log_plan_parse_failure(error_msg: &str) {
+    tracing::warn!(
+        "Plan parsing failed, entering feedback loop. Error: {}",
+        error_msg
+    );
+}
+
+fn log_plan_failure(preamble: &str, error: &anyhow::Error) {
+    tracing::error!(
+        "Plan generation failed after feedback loop.\nPREAMBLE:\n{}\n\nERROR:\n{:?}",
+        preamble,
+        error
+    );
+}
+
+fn plan_item_schema() -> schemars::Schema {
+    schemars::json_schema!({
         "anyOf": [
             {
                 "type": "object",
@@ -145,7 +143,36 @@ fn plan_format(dialect: Dialect) -> CompletionFormat {
                 "additionalProperties": false
             }
         ]
-    });
+    })
+}
+
+fn learning_step_schema() -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 1},
+            "instructions": {"type": "string"},
+            "learning_content": {"type": "array", "minItems": 1, "maxItems": 10, "items": plan_item_schema()}
+        },
+        "required": ["title", "instructions", "learning_content"],
+        "additionalProperties": false
+    })
+}
+
+fn review_step_schema() -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 1},
+            "instructions": {"type": "string"},
+            "review_steps": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+        },
+        "required": ["title", "instructions", "review_steps"],
+        "additionalProperties": false
+    })
+}
+
+fn plan_format(dialect: Dialect) -> CompletionFormat {
     // JSON is a YAML subset, so structured completions use the same import parser.
     CompletionFormat::Structured(schemars::json_schema!({
         "type": "object",
@@ -155,37 +182,13 @@ fn plan_format(dialect: Dialect) -> CompletionFormat {
             "description": {"type": "string"},
             "steps": {
                 "type": "array", "minItems": 1,
-                "items": {
-                    "anyOf": [
-                        {
-                            "type": "object",
-                            "properties": {
-                                "title": {"type": "string", "minLength": 1},
-                                "instructions": {"type": "string"},
-                                "learning_content": {"type": "array", "minItems": 1, "maxItems": 10, "items": item}
-                            },
-                            "required": ["title", "instructions", "learning_content"],
-                            "additionalProperties": false
-                        },
-                        {
-                            "type": "object",
-                            "properties": {
-                                "title": {"type": "string", "minLength": 1},
-                                "instructions": {"type": "string"},
-                                "review_steps": {"type": "array", "minItems": 1, "items": {"type": "string"}}
-                            },
-                            "required": ["title", "instructions", "review_steps"],
-                            "additionalProperties": false
-                        }
-                    ]
-                }
+                "items": {"anyOf": [learning_step_schema(), review_step_schema()]}
             }
         },
         "required": ["title", "dialect", "steps"],
         "additionalProperties": false
     }))
 }
-
 pub fn try_parse_plan_output_yaml(response: &str) -> Result<SimpleImportLanguagePlan> {
     let normalized = normalize_yaml_response(response);
     serde_yaml::from_str(&normalized).context("Failed to parse generated plan YAML")

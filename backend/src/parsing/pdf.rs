@@ -20,6 +20,27 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<ParsedContent> {
         .map_err(|e| anyhow!("Failed to load PDF: {}", e))?;
 
     // STEP 1: Try text extraction
+    let full_text = extract_text(&document);
+    if full_text.trim().len() > 50 {
+        return Ok(ParsedContent::Text(full_text));
+    }
+
+    // STEP 2: Try embedded image extraction
+    let extracted_images = extract_embedded_images(&document);
+    if !extracted_images.is_empty() {
+        return Ok(ParsedContent::ScannedImages(extracted_images));
+    }
+
+    // STEP 3: Rasterize pages as fallback
+    let rasterized_images = rasterize_pages(&document);
+    if !rasterized_images.is_empty() {
+        return Ok(ParsedContent::ScannedImages(rasterized_images));
+    }
+
+    Err(anyhow!("PDF appears empty"))
+}
+
+fn extract_text(document: &PdfDocument) -> String {
     let mut full_text = String::new();
     for page in document.pages().iter() {
         if let Ok(text) = page.text() {
@@ -27,12 +48,10 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<ParsedContent> {
             full_text.push('\n');
         }
     }
+    full_text
+}
 
-    if full_text.trim().len() > 50 {
-        return Ok(ParsedContent::Text(full_text));
-    }
-
-    // STEP 2: Try embedded image extraction
+fn extract_embedded_images(document: &PdfDocument) -> Vec<Vec<u8>> {
     let mut extracted_images = Vec::new();
     for page in document.pages().iter() {
         for object in page.objects().iter() {
@@ -44,12 +63,10 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<ParsedContent> {
             }
         }
     }
+    extracted_images
+}
 
-    if !extracted_images.is_empty() {
-        return Ok(ParsedContent::ScannedImages(extracted_images));
-    }
-
-    // STEP 3: Rasterize pages as fallback
+fn rasterize_pages(document: &PdfDocument) -> Vec<Vec<u8>> {
     let mut rasterized_images = Vec::new();
     for page in document.pages().iter() {
         let render_config = PdfRenderConfig::new()
@@ -68,10 +85,5 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<ParsedContent> {
             }
         }
     }
-
-    if !rasterized_images.is_empty() {
-        return Ok(ParsedContent::ScannedImages(rasterized_images));
-    }
-
-    Err(anyhow!("PDF appears empty"))
+    rasterized_images
 }

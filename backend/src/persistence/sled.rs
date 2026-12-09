@@ -135,6 +135,27 @@ fn deserialize_versioned_user_record(bytes: &[u8]) -> Result<(User, String)> {
     Ok((user, record.password_hash))
 }
 
+fn log_stored_codes(tree: &sled::Tree, code: &str) {
+    tracing::info!(
+        "Loading invite code: '{}' (len: {}, bytes: {:?})",
+        code,
+        code.len(),
+        code.as_bytes()
+    );
+
+    // Debug: List all codes in tree
+    tracing::info!("All codes in database:");
+    for (key, _) in tree.iter().flatten() {
+        let key_str = String::from_utf8_lossy(&key);
+        tracing::info!(
+            "  - '{}' (len: {}, bytes: {:?})",
+            key_str,
+            key.len(),
+            &key[..]
+        );
+    }
+}
+
 #[async_trait::async_trait]
 impl UserPersistence for SledPersistence {
     async fn initialize(&self) -> Result<()> {
@@ -251,24 +272,7 @@ impl UserPersistence for SledPersistence {
 
     async fn load_invite_code(&self, code: &str) -> Result<Option<InviteCode>> {
         let tree = self.invite_codes_tree()?;
-        tracing::info!(
-            "Loading invite code: '{}' (len: {}, bytes: {:?})",
-            code,
-            code.len(),
-            code.as_bytes()
-        );
-
-        // Debug: List all codes in tree
-        tracing::info!("All codes in database:");
-        for (key, _) in tree.iter().flatten() {
-            let key_str = String::from_utf8_lossy(&key);
-            tracing::info!(
-                "  - '{}' (len: {}, bytes: {:?})",
-                key_str,
-                key.len(),
-                &key[..]
-            );
-        }
+        log_stored_codes(&tree, code);
 
         let result = tree
             .get(code.as_bytes())?

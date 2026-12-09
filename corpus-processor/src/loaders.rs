@@ -59,19 +59,41 @@ fn load_directory(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>>
     Ok(documents)
 }
 
+/// Split text into documents - each non-empty line is a separate document
+fn parse_lines(content: &str, dialect: Dialect) -> Vec<DialectDocument> {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| DialectDocument::new(line.to_string(), dialect, None))
+        .collect()
+}
+fn announce_large_load(path: &Path, file_size_mb: f64) {
+    println!(
+        "  📝 Loading large file: {} ({:.1}MB) - this may take a moment...",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        file_size_mb
+    );
+}
+
+fn announce_large_read(file_size_mb: f64, characters: usize) {
+    println!(
+        "  ✅ File read successfully: {:.1}MB, {} characters",
+        file_size_mb, characters
+    );
+    println!("  📝 Parsing lines into documents...");
+}
+
 /// Load plain text file - one document per line
 fn load_text_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>> {
     // Check file size first
     let metadata =
         fs::metadata(path).context(format!("Failed to get file metadata: {}", path.display()))?;
     let file_size_mb = metadata.len() as f64 / (1024.0 * 1024.0);
+    let large = file_size_mb > 10.0;
 
-    if file_size_mb > 10.0 {
-        println!(
-            "  📝 Loading large file: {} ({:.1}MB) - this may take a moment...",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            file_size_mb
-        );
+    if large {
+        announce_large_load(path, file_size_mb);
     }
 
     let content =
@@ -81,26 +103,14 @@ fn load_text_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>>
         return Ok(Vec::new());
     }
 
-    if file_size_mb > 10.0 {
-        println!(
-            "  ✅ File read successfully: {:.1}MB, {} characters",
-            file_size_mb,
-            content.len()
-        );
-        println!("  📝 Parsing lines into documents...");
+    if large {
+        announce_large_read(file_size_mb, content.len());
     }
 
     // Split by lines - each line is a separate document
-    let mut documents = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            let doc = DialectDocument::new(trimmed.to_string(), dialect, None);
-            documents.push(doc);
-        }
-    }
+    let documents = parse_lines(&content, dialect);
 
-    if file_size_mb > 10.0 {
+    if large {
         println!(
             "  ✅ Parsed {} documents from {} lines",
             documents.len(),
@@ -183,8 +193,6 @@ fn load_json_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>>
 
     let json: serde_json::Value = serde_json::from_str(&content).context("Failed to parse JSON")?;
 
-    let mut documents = Vec::new();
-
     // Handle both single object and array
     let items = match json {
         serde_json::Value::Array(arr) => arr,
@@ -192,32 +200,40 @@ fn load_json_file(path: &Path, dialect: Dialect) -> Result<Vec<DialectDocument>>
         _ => anyhow::bail!("JSON must be an object or array"),
     };
 
-    for item in items {
-        let obj = item
-            .as_object()
-            .context("JSON array entries must be objects")?;
-        // Look for content field
-        let content = obj
-            .get("content")
-            .or_else(|| obj.get("text"))
-            .and_then(|v| v.as_str())
-            .context("JSON object must have 'content' or 'text' field")?;
+    let documents = items
+        .iter()
+        .map(|item| json_document(item, dialect))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(documents.into_iter().flatten().collect())
+}
 
-        if content.trim().is_empty() {
-            continue;
-        }
+/// Build a document from one JSON object, or None when its content is blank
+fn json_document(item: &serde_json::Value, dialect: Dialect) -> Result<Option<DialectDocument>> {
+    let obj = item
+        .as_object()
+        .context("JSON array entries must be objects")?;
+    // Look for content field
+    let content = obj
+        .get("content")
+        .or_else(|| obj.get("text"))
+        .and_then(|v| v.as_str())
+        .context("JSON object must have 'content' or 'text' field")?;
 
-        // Parse formality if present
-        let formality = obj
-            .get("formality")
-            .and_then(|v| v.as_str())
-            .and_then(parse_formality);
-
-        let doc = DialectDocument::new(content.trim().to_string(), dialect, formality);
-        documents.push(doc);
+    if content.trim().is_empty() {
+        return Ok(None);
     }
 
-    Ok(documents)
+    // Parse formality if present
+    let formality = obj
+        .get("formality")
+        .and_then(|v| v.as_str())
+        .and_then(parse_formality);
+
+    Ok(Some(DialectDocument::new(
+        content.trim().to_string(),
+        dialect,
+        formality,
+    )))
 }
 
 /// Parse formality string into enum

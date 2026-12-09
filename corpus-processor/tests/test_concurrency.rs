@@ -42,6 +42,50 @@ async fn delayed_enrichment(State(counts): State<Arc<RequestCounts>>) -> Json<Va
     }))
 }
 
+async fn spawn_server(counts: &Arc<RequestCounts>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/api/chat", post(delayed_enrichment))
+        .with_state(Arc::clone(counts));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (endpoint, server)
+}
+
+fn process_command(
+    input: &Path,
+    output: &Path,
+    endpoint: String,
+    concurrency: Option<&str>,
+    dry_run: bool,
+) -> assert_cmd::Command {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.ollama.yaml");
+    let mut cmd = cargo_bin_cmd!("corpus-processor");
+    cmd.args([
+        "process",
+        "--language",
+        "japanese",
+        "--dialect",
+        "japanese_tokyo",
+    ])
+    .arg("--input")
+    .arg(input)
+    .arg("--output")
+    .arg(output)
+    .arg("--config")
+    .arg(&config)
+    .arg("--llm-base-url")
+    .arg(endpoint)
+    .timeout(Duration::from_secs(60));
+    if let Some(limit) = concurrency {
+        cmd.args(["--concurrency", limit]);
+    }
+    if dry_run {
+        cmd.arg("--dry-run");
+    }
+    cmd
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_honors_concurrency_in_dry_run_and_normal_processing() {
     for dry_run in [true, false] {
@@ -54,38 +98,10 @@ async fn cli_honors_concurrency_in_dry_run_and_normal_processing() {
             )
             .unwrap();
             let output = dir.path().join("output");
-            let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.ollama.yaml");
             let counts = Arc::new(RequestCounts::default());
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
-            let app = Router::new()
-                .route("/api/chat", post(delayed_enrichment))
-                .with_state(Arc::clone(&counts));
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (endpoint, server) = spawn_server(&counts).await;
 
-            let mut cmd = cargo_bin_cmd!("corpus-processor");
-            cmd.args([
-                "process",
-                "--language",
-                "japanese",
-                "--dialect",
-                "japanese_tokyo",
-            ])
-            .arg("--input")
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
-            .arg("--config")
-            .arg(&config)
-            .arg("--llm-base-url")
-            .arg(endpoint)
-            .timeout(Duration::from_secs(60));
-            if let Some(limit) = concurrency {
-                cmd.args(["--concurrency", limit]);
-            }
-            if dry_run {
-                cmd.arg("--dry-run");
-            }
+            let mut cmd = process_command(&input, &output, endpoint, concurrency, dry_run);
             tokio::task::spawn_blocking(move || cmd.assert().success())
                 .await
                 .unwrap();

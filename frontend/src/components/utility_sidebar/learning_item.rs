@@ -112,6 +112,31 @@ pub fn get_accent_color(item: &LearningItemType) -> &'static str {
     }
 }
 
+fn render_card_meta(
+    item_id: Uuid,
+    score_pct: u8,
+    state: LearningItemState,
+    on_delete: Callback<Uuid>,
+) -> Html {
+    html! {
+        <div class="card-meta">
+            <div class="score-ring" style={format!("--score: {}%", score_pct)}>
+                <span class="score-text">{format!("{}%", score_pct)}</span>
+            </div>
+            <div class="state-badge" title={format!("{} ({}%)", state.label(), score_pct)}>
+                <span class="state-icon">{state.icon()}</span>
+                <span class="state-label">{state.label()}</span>
+            </div>
+            <button
+                class="card-delete-button"
+                onclick={on_delete.reform(move |_| item_id)}
+            >
+                {"×"}
+            </button>
+        </div>
+    }
+}
+
 pub fn render_learning_item(item: &LearningItem, on_delete: Callback<Uuid>) -> Html {
     let (title, subtitle, icon) = get_item_parts(item);
     let tooltip = get_tooltip(item);
@@ -128,21 +153,7 @@ pub fn render_learning_item(item: &LearningItem, on_delete: Callback<Uuid>) -> H
                 <div class="card-title">{render_text_with_ruby(&title)}</div>
                 <div class="card-subtitle">{render_text_with_ruby(&subtitle)}</div>
             </div>
-            <div class="card-meta">
-                <div class="score-ring" style={format!("--score: {}%", score_pct)}>
-                    <span class="score-text">{format!("{}%", score_pct)}</span>
-                </div>
-                <div class="state-badge" title={format!("{} ({}%)", state.label(), score_pct)}>
-                    <span class="state-icon">{state.icon()}</span>
-                    <span class="state-label">{state.label()}</span>
-                </div>
-                <button
-                    class="card-delete-button"
-                    onclick={on_delete.reform(move |_| item_id)}
-                >
-                    {"×"}
-                </button>
-            </div>
+            {render_card_meta(item_id, score_pct, state, on_delete)}
             <div class="card-progress-line">
                 <div class="progress-fill" style={format!("width: {}%; background: {}", score_pct, accent_color)}></div>
             </div>

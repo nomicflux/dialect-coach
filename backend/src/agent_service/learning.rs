@@ -279,8 +279,24 @@ fn learning_request<'a>(
     }
 }
 
+fn handled_to_mistake(discovered: super::error_finding::DiscoveredError) -> (Mistake, u8) {
+    let score = super::error_finding::score_for_handling(&discovered.handling);
+    tracing::info!(
+        "ErrorFinding: '{}' handled as {:?}, score {}",
+        discovered.error_form,
+        discovered.handling,
+        score
+    );
+    let mistake = Mistake::new(
+        discovered.error_form,
+        discovered.correct_form,
+        discovered.error_category,
+    );
+    (mistake, score)
+}
+
 fn parse_error_finding_output(response: &str) -> Result<Vec<(Mistake, u8)>> {
-    use super::error_finding::{ErrorFindingLearningOutput, score_for_handling};
+    use super::error_finding::ErrorFindingLearningOutput;
 
     let normalized = normalize_json_response(response);
     let output: ErrorFindingLearningOutput = serde_json::from_str(&normalized).map_err(|e| {
@@ -288,39 +304,26 @@ fn parse_error_finding_output(response: &str) -> Result<Vec<(Mistake, u8)>> {
         anyhow::anyhow!("ErrorFinding parse failed: {}", e)
     })?;
 
-    let mistakes = output
+    Ok(output
         .handled_errors
         .into_iter()
-        .map(|discovered| {
-            let score = score_for_handling(&discovered.handling);
-            tracing::info!(
-                "ErrorFinding: '{}' handled as {:?}, score {}",
-                discovered.error_form,
-                discovered.handling,
-                score
-            );
-            let mistake = Mistake::new(
-                discovered.error_form,
-                discovered.correct_form,
-                discovered.error_category,
-            );
-            (mistake, score)
-        })
-        .collect();
+        .map(handled_to_mistake)
+        .collect())
+}
 
-    Ok(mistakes)
+fn language_section(language_option: &Option<LanguageOption>) -> String {
+    let language_instr = build_language_instruction(language_option);
+    if !language_instr.is_empty() {
+        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
+    } else {
+        String::new()
+    }
 }
 
 fn build_learning_system_content(
     params: &LearningAgentParams<'_>,
     limits: &LearningItemLimits,
 ) -> String {
-    let language_instr = build_language_instruction(params.language_option);
-    let lang_section = if !language_instr.is_empty() {
-        format!("\n\nLANGUAGE INSTRUCTION: {}\n", language_instr)
-    } else {
-        String::new()
-    };
     format!(
         "# LEARNING AGENT ROLE\n\
         You evaluate the user's latest message and the assistant's reply for new learning items.\n\n\
@@ -336,17 +339,14 @@ fn build_learning_system_content(
         {}\n",
         params.dialect.name(),
         params.formality.name(),
-        lang_section,
+        language_section(params.language_option),
         learning_mode_context(&params.teaching_mode),
         JSON_OUTPUT_INSTRUCTION,
         learning_output_format_spec(&params.teaching_mode, limits)
     )
 }
 
-fn learning_mode_context(teaching_mode: &TeachingMode) -> String {
-    match teaching_mode {
-        TeachingMode::Corrective => {
-            "# COMMUNICATION ERROR DETECTION\n\
+const CORRECTIVE_MODE_CONTEXT: &str = "# COMMUNICATION ERROR DETECTION\n\
             Default: The user's text is CORRECT. Most messages have zero errors.\n\
             Only flag errors in the previous user message that a native speaker would actually notice and reject.\n\n\
             BEFORE flagging anything, verify:\n\
@@ -362,23 +362,19 @@ fn learning_mode_context(teaching_mode: &TeachingMode) -> String {
             - In general, missing or incorrect punctuation marks are not errors (common to leave out in casual typing)\n\
             - Capitalization differences - casual chat norm\n\
             - Valid dialectal spellings and forms\n\n\
-            Returning {\"mistakes\": []} is normal and expected for most messages.\n\n".to_string()
-        }
-        TeachingMode::Explanatory => {
-            "# WHAT TO LOG\n\
+            Returning {\"mistakes\": []} is normal and expected for most messages.\n\n";
+
+const EXPLANATORY_MODE_CONTEXT: &str = "# WHAT TO LOG\n\
             - New vocabulary, idioms, or cultural context introduced in the previous assistanjt message\n\
-            - Only noteworthy items worth remembering\n\n".to_string()
-        }
-        TeachingMode::StoryTeller => {
-            r#"# WHAT TO LOG\n\
+            - Only noteworthy items worth remembering\n\n";
+
+const STORYTELLER_MODE_CONTEXT: &str = r#"# WHAT TO LOG\n\
             - New language patterns or linguistic features user should practice from the previous assistant message\n\
             - Linguistic points that naturally fit the story context\n\
             - All points MUST be SPECIFIC LINGUSTIC FEATURES.
-            "#.to_string()
-        }
-        TeachingMode::Immersive | TeachingMode::Debug => String::new(),
-        TeachingMode::ErrorFinding => {
-            "# ERROR FINDING ANALYSIS\n\
+            "#;
+
+const ERROR_FINDING_MODE_CONTEXT: &str = "# ERROR FINDING ANALYSIS\n\
             1. Analyze the PREVIOUS ASSISTANT MESSAGE for grammatical/vocabulary/spelling errors.\n\
             2. For each error you find, check if the user EXPLICITLY addressed it in their response.\n\
             3. DEFINITION OF 'ADDRESSED' (Include ALL of these):\n\
@@ -391,19 +387,21 @@ fn learning_mode_context(teaching_mode: &TeachingMode) -> String {
                - 'corrected': User fixed the error (Explicit or Contextual) -> Score 10\n\
                - 'same_error': User repeated the error exactly -> Score 0\n\
                - 'different_error': User tried to use the word but failed differently -> Score 5\n\
-            6. STRICTLY FILTER OUT IGNORED ERRORS. Do not include them in the output.\n\n".to_string()
-        }
+            6. STRICTLY FILTER OUT IGNORED ERRORS. Do not include them in the output.\n\n";
+
+fn learning_mode_context(teaching_mode: &TeachingMode) -> String {
+    match teaching_mode {
+        TeachingMode::Corrective => CORRECTIVE_MODE_CONTEXT.to_string(),
+        TeachingMode::Explanatory => EXPLANATORY_MODE_CONTEXT.to_string(),
+        TeachingMode::StoryTeller => STORYTELLER_MODE_CONTEXT.to_string(),
+        TeachingMode::Immersive | TeachingMode::Debug => String::new(),
+        TeachingMode::ErrorFinding => ERROR_FINDING_MODE_CONTEXT.to_string(),
     }
 }
 
-fn learning_output_format_spec(
-    teaching_mode: &TeachingMode,
-    limits: &LearningItemLimits,
-) -> String {
-    match teaching_mode {
-        TeachingMode::Corrective => {
-            format!(
-                r#"{{
+fn corrective_format_spec(limits: &LearningItemLimits) -> String {
+    format!(
+        r#"{{
   "mistakes": [{{
     "specific_mistake": "<exact erroneous token/phrase>",
     "correction": "<replacement>",
@@ -415,33 +413,33 @@ Categories: spelling_error, vocabulary_error, grammar_error, dialect_usage_error
 - Context: brief clarification or empty string
 - Maximum {} item(s)
 - Return {{"mistakes": []}} if no communication errors"#,
-                limits.max_mistakes
-            )
-        }
-        TeachingMode::Explanatory => {
-            format!(
-                r#"{{
+        limits.max_mistakes
+    )
+}
+
+fn explanatory_format_spec(limits: &LearningItemLimits) -> String {
+    format!(
+        r#"{{
   "explained": [{{"new_phrase": "<word/phrase>", "explanation": "<brief usage note>"}}]
 }}
 - Maximum {} item(s)
 - Return {{"explained": []}} if nothing new worth cataloging"#,
-                limits.max_explained
-            )
-        }
-        TeachingMode::StoryTeller => {
-            format!(
-                r#"{{
+        limits.max_explained
+    )
+}
+
+fn exploratory_format_spec(limits: &LearningItemLimits) -> String {
+    format!(
+        r#"{{
   "exploratory": [{{"point_to_try": "<specific linguistic feature>", "instructions_for_use": "<how to use>"}}]
 }}
 - Maximum {} item(s)
 - Return {{"exploratory": []}} if nothing new introduced"#,
-                limits.max_exploratory
-            )
-        }
-        TeachingMode::Immersive | TeachingMode::Debug => r#"{}
-No learning items for this mode."#
-            .to_string(),
-        TeachingMode::ErrorFinding => r#"{
+        limits.max_exploratory
+    )
+}
+
+const ERROR_FINDING_FORMAT_SPEC: &str = r#"{
   "handled_errors": [
     {
       "error_form": "<what assistant said wrong>",
@@ -453,8 +451,20 @@ No learning items for this mode."#
 }
 Categories: spelling_error, vocabulary_error, grammar_error, dialect_usage_error, other
 - INCLUDE ONLY errors where the user made an explicit attempt to correct or use the word.
-- EXCLUDE errors the user ignored."#
+- EXCLUDE errors the user ignored."#;
+
+fn learning_output_format_spec(
+    teaching_mode: &TeachingMode,
+    limits: &LearningItemLimits,
+) -> String {
+    match teaching_mode {
+        TeachingMode::Corrective => corrective_format_spec(limits),
+        TeachingMode::Explanatory => explanatory_format_spec(limits),
+        TeachingMode::StoryTeller => exploratory_format_spec(limits),
+        TeachingMode::Immersive | TeachingMode::Debug => r#"{}
+No learning items for this mode."#
             .to_string(),
+        TeachingMode::ErrorFinding => ERROR_FINDING_FORMAT_SPEC.to_string(),
     }
 }
 
@@ -553,44 +563,45 @@ impl LearningAgent {
                 Ok((output, initial_usage))
             }
             Err(e) => {
-                let retry_ctx = RetryContext {
-                    agent: self.agent.clone(),
-                };
-                let parse_fn = |resp: &str| try_parse_learning_output(resp);
-                let log_success = |parsed: &LearningAgentOutput| log_learning_success(parsed);
-                let preamble_builder =
-                    |preamble: &str, error: &str| build_retry_learning_preamble(preamble, error);
-                let initial_error = format!("{}", e);
-                let prompt_params = super::retry::RetryPromptParams {
-                    format: CompletionFormat::Json,
-                    original_preamble: system_content,
-                    error_message: &initial_error,
-                    prompt,
-                    preamble_builder: &preamble_builder,
-                };
-                let config = super::util::GenerationConfig {
-                    max_tokens: 512,
-                    temperature: 0.0,
-                };
-                match retry_ctx
-                    .retry_with_error_feedback_tracked(
-                        &prompt_params,
-                        &[],
-                        &config,
-                        &parse_fn,
-                        &log_success,
-                    )
-                    .await
-                {
-                    Ok((output, retry_usage)) => {
-                        let mut all_usage = initial_usage;
-                        all_usage.extend(retry_usage);
-                        Ok((output, all_usage))
-                    }
-                    Err(e) => Err(e),
-                }
+                let (output, retry_usage) = self
+                    .retry_learning_output(&e, system_content, prompt)
+                    .await?;
+                let mut all_usage = initial_usage;
+                all_usage.extend(retry_usage);
+                Ok((output, all_usage))
             }
         }
+    }
+
+    async fn retry_learning_output(
+        &self,
+        error: &anyhow::Error,
+        system_content: &str,
+        prompt: &str,
+    ) -> Result<(LearningAgentOutput, Vec<AgentUsage>)> {
+        let retry_ctx = RetryContext {
+            agent: self.agent.clone(),
+        };
+        let prompt_params = super::retry::RetryPromptParams {
+            format: CompletionFormat::Json,
+            original_preamble: system_content,
+            error_message: &error.to_string(),
+            prompt,
+            preamble_builder: &build_retry_learning_preamble,
+        };
+        let config = super::util::GenerationConfig {
+            max_tokens: 512,
+            temperature: 0.0,
+        };
+        retry_ctx
+            .retry_with_error_feedback_tracked(
+                &prompt_params,
+                &[],
+                &config,
+                &try_parse_learning_output,
+                &log_learning_success,
+            )
+            .await
     }
 }
 

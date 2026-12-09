@@ -128,79 +128,26 @@ impl ImportLanguagePlan {
     /// - Propagates the top-level dialect to items that don't specify one.
     pub fn hydrate(self) -> Result<HydratedLanguagePlan, String> {
         // 1. Validate uniquness of step titles (required for reliable linking)
-        let mut title_to_id = HashMap::new();
         // Generate IDs first
         let step_ids: Vec<Uuid> = (0..self.steps.len()).map(|_| Uuid::new_v4()).collect();
-
-        for (i, step) in self.steps.iter().enumerate() {
-            if !step.title.is_empty() {
-                if title_to_id.contains_key(&step.title) {
-                    return Err(format!(
-                        "Duplicate step title found: '{}'. Step titles must be unique for review referencing.",
-                        step.title
-                    ));
-                }
-                title_to_id.insert(step.title.clone(), step_ids[i]);
-            }
-        }
+        let titles = title_ids(&self.steps, &step_ids)?;
 
         // 2. Build steps
-        let mut hydrated_steps = Vec::new();
-        for (i, step) in self.steps.into_iter().enumerate() {
-            let id = step_ids[i];
-            let step_number = i + 1;
-
-            let hydrated_type = match step.step_type {
-                ImportStepType::Learning { content } => {
-                    let mut items = Vec::new();
-                    for item_wrapper in content.items {
-                        items.push(HydratedLearningItem {
-                            item: item_wrapper.item.into(),
-                            score: item_wrapper.score.unwrap_or(0),
-                            dialect: item_wrapper.dialect.unwrap_or(self.dialect),
-                        });
-                    }
-                    HydratedStepType::Learning {
-                        content: HydratedPlanContent { items },
-                    }
-                }
-                ImportStepType::Review { review_steps } => {
-                    let mut ids = Vec::new();
-                    for title in review_steps {
-                        match title_to_id.get(&title) {
-                            Some(target_id) => ids.push(*target_id),
-                            None => {
-                                return Err(format!(
-                                    "Review step references unknown title: '{}'",
-                                    title
-                                ));
-                            }
-                        }
-                    }
-                    HydratedStepType::Review {
-                        review_step_ids: ids,
-                    }
-                }
-            };
-
-            hydrated_steps.push(HydratedPlanStep {
-                id,
-                step_number,
-                title: step.title,
-                step_type: hydrated_type,
-                instructions: step.instructions,
-                status: StepStatus::NotStarted,
-                started_at: None,
-                completed_at: None,
-            });
-        }
+        let dialect = self.dialect;
+        let steps = self
+            .steps
+            .into_iter()
+            .zip(step_ids)
+            .enumerate()
+            .map(|(i, (step, id))| hydrate_step(step, id, i + 1, dialect, &titles))
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(HydratedLanguagePlan {
             id: Uuid::new_v4(),
             title: self.title,
-            dialect: self.dialect,
+            dialect,
             description: self.description,
-            steps: hydrated_steps,
+            steps,
             created_at: chrono::Utc::now().timestamp(),
             current_step_index: 0,
             status: PlanStatus::NotStarted,
@@ -208,103 +155,79 @@ impl ImportLanguagePlan {
     }
 }
 
+fn title_ids(steps: &[ImportPlanStep], ids: &[Uuid]) -> Result<HashMap<String, Uuid>, String> {
+    let mut titles = HashMap::new();
+    for (step, id) in steps.iter().zip(ids) {
+        if !step.title.is_empty() && titles.insert(step.title.clone(), *id).is_some() {
+            return Err(format!(
+                "Duplicate step title found: '{}'. Step titles must be unique for review referencing.",
+                step.title
+            ));
+        }
+    }
+    Ok(titles)
+}
+
+fn hydrate_step(
+    step: ImportPlanStep,
+    id: Uuid,
+    step_number: usize,
+    dialect: Dialect,
+    titles: &HashMap<String, Uuid>,
+) -> Result<HydratedPlanStep, String> {
+    Ok(HydratedPlanStep {
+        id,
+        step_number,
+        title: step.title,
+        step_type: hydrate_step_type(step.step_type, dialect, titles)?,
+        instructions: step.instructions,
+        status: StepStatus::NotStarted,
+        started_at: None,
+        completed_at: None,
+    })
+}
+
+fn hydrate_step_type(
+    step_type: ImportStepType,
+    dialect: Dialect,
+    titles: &HashMap<String, Uuid>,
+) -> Result<HydratedStepType, String> {
+    match step_type {
+        ImportStepType::Learning { content } => Ok(HydratedStepType::Learning {
+            content: HydratedPlanContent {
+                items: content
+                    .items
+                    .into_iter()
+                    .map(|w| HydratedLearningItem {
+                        item: w.item.into(),
+                        score: w.score.unwrap_or(0),
+                        dialect: w.dialect.unwrap_or(dialect),
+                    })
+                    .collect(),
+            },
+        }),
+        ImportStepType::Review { review_steps } => review_steps
+            .iter()
+            .map(|title| {
+                titles
+                    .get(title)
+                    .copied()
+                    .ok_or_else(|| format!("Review step references unknown title: '{}'", title))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|review_step_ids| HydratedStepType::Review { review_step_ids }),
+    }
+}
+
 // Support converting Hydrated -> Full if all items are fully populated
 // (This might happen if the import file provided everything)
 impl HydratedLanguagePlan {
     pub fn try_into_plan(self) -> Result<LanguagePlan, String> {
-        let mut steps = Vec::new();
-
-        for step in self.steps {
-            let step_type = match step.step_type {
-                HydratedStepType::Review { review_step_ids } => {
-                    StepType::Review { review_step_ids }
-                }
-                HydratedStepType::Learning { content } => {
-                    let mut items = Vec::new();
-                    for h_item in content.items {
-                        // Check if PartialLearningItem is complete
-                        let full_item = match h_item.item {
-                            PartialLearningItem::Mistake(p) => {
-                                if let (Some(sm), Some(c)) = (p.specific_mistake, p.correction) {
-                                    let category = match p.mistake_category.as_deref() {
-                                        Some("SpellingError") => MistakeCategory::SpellingError {
-                                            context: "Imported".into(),
-                                        },
-                                        Some("VocabularyError") => {
-                                            MistakeCategory::VocabularyError {
-                                                context: "Imported".into(),
-                                            }
-                                        }
-                                        Some("GrammarError") => MistakeCategory::GrammarError {
-                                            context: "Imported".into(),
-                                        },
-                                        Some("DialectUsageError") => {
-                                            MistakeCategory::DialectUsageError {
-                                                context: "Imported".into(),
-                                            }
-                                        }
-                                        Some(other) => MistakeCategory::Other {
-                                            context: other.into(),
-                                        },
-                                        None => MistakeCategory::Other {
-                                            context: "Imported".into(),
-                                        },
-                                    };
-                                    LearningItemType::Mistake(Mistake::new(sm, c, category))
-                                } else {
-                                    return Err("Contains incomplete Mistake item".to_string());
-                                }
-                            }
-                            PartialLearningItem::Explained(p) => {
-                                if let (Some(np), Some(ex)) = (p.new_phrase, p.explanation) {
-                                    LearningItemType::Explanation(Explained::new(np, ex))
-                                } else {
-                                    return Err("Contains incomplete Explained item".to_string());
-                                }
-                            }
-                            PartialLearningItem::Translated(p) => {
-                                if let (Some(w), Some(t)) = (p.translated_word, p.translated_to) {
-                                    LearningItemType::Translation(Translated::new(w, t, p.context))
-                                } else {
-                                    return Err("Contains incomplete Translated item".to_string());
-                                }
-                            }
-                            PartialLearningItem::Exploratory(p) => {
-                                if let (Some(pt), Some(ins)) =
-                                    (p.point_to_try, p.instructions_for_use)
-                                {
-                                    LearningItemType::Exploration(Exploratory::new(pt, ins))
-                                } else {
-                                    return Err("Contains incomplete Exploratory item".to_string());
-                                }
-                            }
-                        };
-
-                        items.push(LearningItem {
-                            item: full_item,
-                            score: h_item.score,
-                            dialect: h_item.dialect,
-                        });
-                    }
-                    StepType::Learning {
-                        content: PlanContent { items },
-                    }
-                    // WAIT: StepType::Learning { content: PlanContent { items } }
-                    // Need to check structure of PlanContent
-                }
-            };
-
-            steps.push(PlanStep {
-                id: step.id,
-                step_number: step.step_number,
-                title: step.title,
-                step_type,
-                instructions: step.instructions,
-                status: step.status,
-                started_at: step.started_at,
-                completed_at: step.completed_at,
-            });
-        }
+        let steps = self
+            .steps
+            .into_iter()
+            .map(full_step)
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(LanguagePlan {
             id: self.id,
@@ -316,6 +239,98 @@ impl HydratedLanguagePlan {
             current_step_index: self.current_step_index,
             status: self.status,
         })
+    }
+}
+
+fn full_step(step: HydratedPlanStep) -> Result<PlanStep, String> {
+    Ok(PlanStep {
+        id: step.id,
+        step_number: step.step_number,
+        title: step.title,
+        step_type: full_step_type(step.step_type)?,
+        instructions: step.instructions,
+        status: step.status,
+        started_at: step.started_at,
+        completed_at: step.completed_at,
+    })
+}
+
+fn full_step_type(step_type: HydratedStepType) -> Result<StepType, String> {
+    match step_type {
+        HydratedStepType::Review { review_step_ids } => Ok(StepType::Review { review_step_ids }),
+        HydratedStepType::Learning { content } => {
+            let items = content
+                .items
+                .into_iter()
+                .map(full_learning_item)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(StepType::Learning {
+                content: PlanContent { items },
+            })
+            // WAIT: StepType::Learning { content: PlanContent { items } }
+            // Need to check structure of PlanContent
+        }
+    }
+}
+
+fn full_learning_item(h_item: HydratedLearningItem) -> Result<LearningItem, String> {
+    // Check if PartialLearningItem is complete
+    Ok(LearningItem {
+        item: full_item_type(h_item.item)?,
+        score: h_item.score,
+        dialect: h_item.dialect,
+    })
+}
+
+fn full_item_type(item: PartialLearningItem) -> Result<LearningItemType, String> {
+    match item {
+        PartialLearningItem::Mistake(p) => full_mistake(p),
+        PartialLearningItem::Explained(p) => match (p.new_phrase, p.explanation) {
+            (Some(np), Some(ex)) => Ok(LearningItemType::Explanation(Explained::new(np, ex))),
+            _ => Err("Contains incomplete Explained item".to_string()),
+        },
+        PartialLearningItem::Translated(p) => match (p.translated_word, p.translated_to) {
+            (Some(w), Some(t)) => Ok(LearningItemType::Translation(Translated::new(
+                w, t, p.context,
+            ))),
+            _ => Err("Contains incomplete Translated item".to_string()),
+        },
+        PartialLearningItem::Exploratory(p) => match (p.point_to_try, p.instructions_for_use) {
+            (Some(pt), Some(ins)) => Ok(LearningItemType::Exploration(Exploratory::new(pt, ins))),
+            _ => Err("Contains incomplete Exploratory item".to_string()),
+        },
+    }
+}
+
+fn full_mistake(p: crate::models::PartialMistake) -> Result<LearningItemType, String> {
+    let category = mistake_category(p.mistake_category.as_deref());
+    match (p.specific_mistake, p.correction) {
+        (Some(sm), Some(c)) => Ok(LearningItemType::Mistake(Mistake::new(sm, c, category))),
+        _ => Err("Contains incomplete Mistake item".to_string()),
+    }
+}
+
+fn mistake_category(name: Option<&str>) -> MistakeCategory {
+    let imported = || "Imported".to_string();
+    match name {
+        Some("SpellingError") => MistakeCategory::SpellingError {
+            context: imported(),
+        },
+        Some("VocabularyError") => MistakeCategory::VocabularyError {
+            context: imported(),
+        },
+        Some("GrammarError") => MistakeCategory::GrammarError {
+            context: imported(),
+        },
+        Some("DialectUsageError") => MistakeCategory::DialectUsageError {
+            context: imported(),
+        },
+        Some(other) => MistakeCategory::Other {
+            context: other.into(),
+        },
+        None => MistakeCategory::Other {
+            context: imported(),
+        },
     }
 }
 
@@ -352,75 +367,12 @@ impl TryFrom<SimpleImportLanguagePlan> for ImportLanguagePlan {
     type Error = String;
 
     fn try_from(simple: SimpleImportLanguagePlan) -> Result<Self, Self::Error> {
-        let mut steps = Vec::new();
-
-        for (i, s) in simple.steps.into_iter().enumerate() {
-            let step_type = match (s.learning_content, s.review_steps) {
-                (Some(items), None) => {
-                    let mut import_items = Vec::new();
-                    for item in items {
-                        let partial = match (item.vocab, item.grammar) {
-                            (Some(v), None) => ImportPartialLearningItem::Translation(
-                                crate::models::PartialTranslated {
-                                    translated_word: item.translation,
-                                    translated_to: Some(v),
-                                    context: None,
-                                },
-                            ),
-                            (None, Some(g)) => ImportPartialLearningItem::Explanation(
-                                crate::models::PartialExplained {
-                                    new_phrase: Some(g),
-                                    explanation: item.explanation,
-                                },
-                            ),
-                            (None, None) => {
-                                return Err(format!(
-                                    "Step {} item has neither 'vocab' nor 'grammar'",
-                                    i + 1
-                                ));
-                            }
-                            (Some(_), Some(_)) => {
-                                return Err(format!(
-                                    "Step {} item has both 'vocab' and 'grammar' (must be one)",
-                                    i + 1
-                                ));
-                            }
-                        };
-                        import_items.push(ImportLearningItem {
-                            item: partial,
-                            score: None,
-                            dialect: None, // Will inherit from plan during hydrate
-                        });
-                    }
-                    ImportStepType::Learning {
-                        content: ImportPlanContent {
-                            items: import_items,
-                        },
-                    }
-                }
-                (None, Some(reviews)) => ImportStepType::Review {
-                    review_steps: reviews,
-                },
-                (Some(_), Some(_)) => {
-                    return Err(format!(
-                        "Step {} has both 'learning_content' and 'review_steps'",
-                        i + 1
-                    ));
-                }
-                (None, None) => {
-                    return Err(format!(
-                        "Step {} has neither 'learning_content' nor 'review_steps'",
-                        i + 1
-                    ));
-                }
-            };
-
-            steps.push(ImportPlanStep {
-                title: s.title,
-                step_type,
-                instructions: s.instructions,
-            });
-        }
+        let steps = simple
+            .steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| import_step(i, s))
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(ImportLanguagePlan {
             title: simple.title,
@@ -428,6 +380,76 @@ impl TryFrom<SimpleImportLanguagePlan> for ImportLanguagePlan {
             description: simple.description,
             steps,
         })
+    }
+}
+
+fn import_step(i: usize, s: SimpleImportStep) -> Result<ImportPlanStep, String> {
+    let step_type = match (s.learning_content, s.review_steps) {
+        (Some(items), None) => ImportStepType::Learning {
+            content: import_content(i, items)?,
+        },
+        (None, Some(reviews)) => ImportStepType::Review {
+            review_steps: reviews,
+        },
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "Step {} has both 'learning_content' and 'review_steps'",
+                i + 1
+            ));
+        }
+        (None, None) => {
+            return Err(format!(
+                "Step {} has neither 'learning_content' nor 'review_steps'",
+                i + 1
+            ));
+        }
+    };
+    Ok(ImportPlanStep {
+        title: s.title,
+        step_type,
+        instructions: s.instructions,
+    })
+}
+
+fn import_content(i: usize, items: Vec<SimpleLearningItem>) -> Result<ImportPlanContent, String> {
+    let items = items
+        .into_iter()
+        .map(|item| import_item(i, item))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ImportPlanContent { items })
+}
+
+fn import_item(i: usize, item: SimpleLearningItem) -> Result<ImportLearningItem, String> {
+    Ok(ImportLearningItem {
+        item: partial_item(i, item)?,
+        score: None,
+        dialect: None, // Will inherit from plan during hydrate
+    })
+}
+
+fn partial_item(i: usize, item: SimpleLearningItem) -> Result<ImportPartialLearningItem, String> {
+    match (item.vocab, item.grammar) {
+        (Some(v), None) => Ok(ImportPartialLearningItem::Translation(
+            crate::models::PartialTranslated {
+                translated_word: item.translation,
+                translated_to: Some(v),
+                context: None,
+            },
+        )),
+        (None, Some(g)) => Ok(ImportPartialLearningItem::Explanation(
+            crate::models::PartialExplained {
+                new_phrase: Some(g),
+                explanation: item.explanation,
+            },
+        )),
+        (None, None) => Err(format!(
+            "Step {} item has neither 'vocab' nor 'grammar'",
+            i + 1
+        )),
+        (Some(_), Some(_)) => Err(format!(
+            "Step {} item has both 'vocab' and 'grammar' (must be one)",
+            i + 1
+        )),
     }
 }
 
@@ -481,29 +503,35 @@ mod tests {
         assert_eq!(s1.status, StepStatus::NotStarted);
     }
 
-    #[test]
-    fn test_hydrate_resolves_review_steps() {
-        let plan = ImportLanguagePlan {
+    fn learning_step(title: &str) -> ImportPlanStep {
+        ImportPlanStep {
+            title: title.into(),
+            step_type: ImportStepType::Learning {
+                content: ImportPlanContent { items: vec![] },
+            },
+            instructions: "".into(),
+        }
+    }
+
+    fn test_plan(steps: Vec<ImportPlanStep>) -> ImportLanguagePlan {
+        ImportLanguagePlan {
             title: "Test".into(),
             dialect: Dialect::EnglishGeneralAmerican,
             description: None,
-            steps: vec![
-                ImportPlanStep {
-                    title: "Learn A".into(),
-                    step_type: ImportStepType::Learning {
-                        content: ImportPlanContent { items: vec![] },
-                    },
-                    instructions: "".into(),
-                },
-                ImportPlanStep {
-                    title: "Review Time".into(),
-                    step_type: ImportStepType::Review {
-                        review_steps: vec!["Learn A".into()],
-                    },
-                    instructions: "".into(),
-                },
-            ],
+            steps,
+        }
+    }
+
+    #[test]
+    fn test_hydrate_resolves_review_steps() {
+        let review = ImportPlanStep {
+            title: "Review Time".into(),
+            step_type: ImportStepType::Review {
+                review_steps: vec!["Learn A".into()],
+            },
+            instructions: "".into(),
         };
+        let plan = test_plan(vec![learning_step("Learn A"), review]);
 
         let hydrated = plan.hydrate().expect("Hydrate failed");
         let id_a = hydrated.steps[0].id;
@@ -519,53 +547,35 @@ mod tests {
 
     #[test]
     fn test_hydrate_fails_on_duplicate_title() {
-        let plan = ImportLanguagePlan {
-            title: "Test".into(),
-            dialect: Dialect::EnglishGeneralAmerican,
-            description: None,
-            steps: vec![
-                ImportPlanStep {
-                    title: "Dup".into(),
-                    step_type: ImportStepType::Learning {
-                        content: ImportPlanContent { items: vec![] },
-                    },
-                    instructions: "".into(),
-                },
-                ImportPlanStep {
-                    title: "Dup".into(),
-                    step_type: ImportStepType::Learning {
-                        content: ImportPlanContent { items: vec![] },
-                    },
-                    instructions: "".into(),
-                },
-            ],
-        };
+        let plan = test_plan(vec![learning_step("Dup"), learning_step("Dup")]);
         assert!(plan.hydrate().is_err());
+    }
+
+    fn item_without_dialect() -> ImportLearningItem {
+        ImportLearningItem {
+            item: ImportPartialLearningItem::Translation(PartialTranslated {
+                translated_word: Some("W".into()),
+                translated_to: None,
+                context: None,
+            }),
+            score: None,
+            dialect: None, // Should inherit FrenchParisian
+        }
     }
 
     #[test]
     fn test_hydrate_propagates_dialect() {
+        let item = item_without_dialect();
+        let step = ImportPlanStep {
+            title: "S1".into(),
+            step_type: ImportStepType::Learning {
+                content: ImportPlanContent { items: vec![item] },
+            },
+            instructions: "".into(),
+        };
         let plan = ImportLanguagePlan {
-            title: "Test".into(),
             dialect: Dialect::FrenchParisian,
-            description: None,
-            steps: vec![ImportPlanStep {
-                title: "S1".into(),
-                step_type: ImportStepType::Learning {
-                    content: ImportPlanContent {
-                        items: vec![ImportLearningItem {
-                            item: ImportPartialLearningItem::Translation(PartialTranslated {
-                                translated_word: Some("W".into()),
-                                translated_to: None,
-                                context: None,
-                            }),
-                            score: None,
-                            dialect: None, // Should inherit FrenchParisian
-                        }],
-                    },
-                },
-                instructions: "".into(),
-            }],
+            ..test_plan(vec![step])
         };
 
         let hydrated = plan.hydrate().expect("Hydrate failed");
@@ -576,65 +586,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_simple_import_conversion() {
-        let simple = SimpleImportLanguagePlan {
+    fn simple_step(
+        title: &str,
+        learning_content: Option<Vec<SimpleLearningItem>>,
+        review_steps: Option<Vec<String>>,
+    ) -> SimpleImportStep {
+        SimpleImportStep {
+            title: title.into(),
+            instructions: "".into(),
+            learning_content,
+            review_steps,
+        }
+    }
+
+    fn simple_plan(steps: Vec<SimpleImportStep>) -> SimpleImportLanguagePlan {
+        SimpleImportLanguagePlan {
             title: "Simple".into(),
             dialect: Dialect::SpanishChilean,
             description: None,
-            steps: vec![
-                SimpleImportStep {
-                    title: "S1".into(),
-                    instructions: "".into(),
-                    learning_content: Some(vec![
-                        SimpleLearningItem {
-                            vocab: Some("hola".into()),
-                            translation: Some("hello".into()),
-                            grammar: None,
-                            explanation: None,
-                        },
-                        SimpleLearningItem {
-                            vocab: None,
-                            translation: None,
-                            grammar: Some("subjunctive".into()),
-                            explanation: Some("express doubt".into()),
-                        },
-                    ]),
-                    review_steps: None,
-                },
-                SimpleImportStep {
-                    title: "Rev".into(),
-                    instructions: "".into(),
-                    learning_content: None,
-                    review_steps: Some(vec!["S1".into()]),
-                },
-            ],
+            steps,
+        }
+    }
+
+    fn assert_learning_items(step_type: &ImportStepType) {
+        let ImportStepType::Learning { content } = step_type else {
+            panic!("Expected Learning");
         };
+        assert_eq!(content.items.len(), 2);
+        match &content.items[0].item {
+            ImportPartialLearningItem::Translation(t) => {
+                assert_eq!(t.translated_to.as_deref(), Some("hola"));
+                assert_eq!(t.translated_word.as_deref(), Some("hello"));
+            }
+            _ => panic!("Expected Translation"),
+        }
+        match &content.items[1].item {
+            ImportPartialLearningItem::Explanation(e) => {
+                assert_eq!(e.new_phrase.as_deref(), Some("subjunctive"));
+                assert_eq!(e.explanation.as_deref(), Some("express doubt"));
+            }
+            _ => panic!("Expected Explanation"),
+        }
+    }
+
+    #[test]
+    fn test_simple_import_conversion() {
+        let vocab = SimpleLearningItem {
+            vocab: Some("hola".into()),
+            translation: Some("hello".into()),
+            grammar: None,
+            explanation: None,
+        };
+        let grammar = SimpleLearningItem {
+            vocab: None,
+            translation: None,
+            grammar: Some("subjunctive".into()),
+            explanation: Some("express doubt".into()),
+        };
+        let simple = simple_plan(vec![
+            simple_step("S1", Some(vec![vocab, grammar]), None),
+            simple_step("Rev", None, Some(vec!["S1".into()])),
+        ]);
 
         let import_plan: ImportLanguagePlan = simple.try_into().expect("Conversion failed");
         assert_eq!(import_plan.steps.len(), 2);
 
         // Check S1
-        match &import_plan.steps[0].step_type {
-            ImportStepType::Learning { content } => {
-                assert_eq!(content.items.len(), 2);
-                match &content.items[0].item {
-                    ImportPartialLearningItem::Translation(t) => {
-                        assert_eq!(t.translated_to.as_deref(), Some("hola"));
-                        assert_eq!(t.translated_word.as_deref(), Some("hello"));
-                    }
-                    _ => panic!("Expected Translation"),
-                }
-                match &content.items[1].item {
-                    ImportPartialLearningItem::Explanation(e) => {
-                        assert_eq!(e.new_phrase.as_deref(), Some("subjunctive"));
-                        assert_eq!(e.explanation.as_deref(), Some("express doubt"));
-                    }
-                    _ => panic!("Expected Explanation"),
-                }
-            }
-            _ => panic!("Expected Learning"),
-        }
+        assert_learning_items(&import_plan.steps[0].step_type);
 
         // Check Rev
         match &import_plan.steps[1].step_type {
@@ -647,51 +665,21 @@ mod tests {
 
     #[test]
     fn test_simple_import_errors() {
-        // Error: Both content and review
-        let s_both = SimpleImportLanguagePlan {
-            title: "Bad".into(),
-            dialect: Dialect::SpanishChilean,
-            description: None,
-            steps: vec![SimpleImportStep {
-                title: "BadStep".into(),
-                instructions: "".into(),
-                learning_content: Some(vec![]),
-                review_steps: Some(vec![]),
-            }],
+        let item_both = SimpleLearningItem {
+            vocab: Some("a".into()),
+            translation: None,
+            grammar: Some("b".into()),
+            explanation: None,
         };
-        assert!(ImportLanguagePlan::try_from(s_both).is_err());
-
-        // Error: Neither content nor review
-        let s_neither = SimpleImportLanguagePlan {
-            title: "Bad".into(),
-            dialect: Dialect::SpanishChilean,
-            description: None,
-            steps: vec![SimpleImportStep {
-                title: "BadStep".into(),
-                instructions: "".into(),
-                learning_content: None,
-                review_steps: None,
-            }],
-        };
-        assert!(ImportLanguagePlan::try_from(s_neither).is_err());
-
-        // Error: Item has both vocab and grammar
-        let s_item_both = SimpleImportLanguagePlan {
-            title: "Bad".into(),
-            dialect: Dialect::SpanishChilean,
-            description: None,
-            steps: vec![SimpleImportStep {
-                title: "BadStep".into(),
-                instructions: "".into(),
-                learning_content: Some(vec![SimpleLearningItem {
-                    vocab: Some("a".into()),
-                    translation: None,
-                    grammar: Some("b".into()),
-                    explanation: None,
-                }]),
-                review_steps: None,
-            }],
-        };
-        assert!(ImportLanguagePlan::try_from(s_item_both).is_err());
+        for step in [
+            // Error: Both content and review
+            simple_step("BadStep", Some(vec![]), Some(vec![])),
+            // Error: Neither content nor review
+            simple_step("BadStep", None, None),
+            // Error: Item has both vocab and grammar
+            simple_step("BadStep", Some(vec![item_both]), None),
+        ] {
+            assert!(ImportLanguagePlan::try_from(simple_plan(vec![step])).is_err());
+        }
     }
 }

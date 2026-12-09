@@ -448,34 +448,37 @@ mod tests {
         assert_eq!(context.context_messages.len(), 0);
     }
 
-    #[test]
-    fn test_user_message_with_context_with_learning_items() {
-        use crate::models::agent::{Explained, Mistake, MistakeCategory};
-
-        let msg = Message::user_message("Hola".to_string(), test_metadata(Uuid::new_v4()), None);
-
-        let mistake = Mistake::new(
+    fn spelling_mistake() -> Mistake {
+        Mistake::new(
             "hablar".to_string(),
             "habla".to_string(),
-            MistakeCategory::SpellingError {
+            crate::models::agent::MistakeCategory::SpellingError {
                 context: "habla".to_string(),
             },
-        );
+        )
+    }
 
+    fn context_with(text: &str, items: PastLearningItems) -> UserMessageWithContext {
+        let msg = Message::user_message(text.to_string(), test_metadata(Uuid::new_v4()), None);
+        UserMessageWithContext::builder(Uuid::new_v4(), msg)
+            .past_learning_items(items)
+            .active_branch_id(Uuid::new_v4())
+            .user_gender(UserGender::NonBinary)
+            .build()
+    }
+
+    #[test]
+    fn test_user_message_with_context_with_learning_items() {
+        let mistake = spelling_mistake();
         let explained = Explained::new("órale".to_string(), "Mexican slang".to_string());
-
-        let user_id = Uuid::new_v4();
-        let branch_id = Uuid::new_v4();
-        let context = UserMessageWithContext::builder(user_id, msg.clone())
-            .past_learning_items(PastLearningItems {
+        let context = context_with(
+            "Hola",
+            PastLearningItems {
                 mistakes: vec![mistake.clone()],
                 explained: vec![explained.clone()],
-                translated: vec![],
-                exploratory: vec![],
-            })
-            .active_branch_id(branch_id)
-            .user_gender(UserGender::NonBinary)
-            .build();
+                ..Default::default()
+            },
+        );
 
         assert_eq!(context.past_mistakes.len(), 1);
         assert_eq!(context.past_mistakes[0].id, mistake.id);
@@ -487,30 +490,13 @@ mod tests {
 
     #[test]
     fn test_user_message_with_context_serialization() {
-        use crate::models::agent::{Mistake, MistakeCategory};
-
-        let msg = Message::user_message("Hola".to_string(), test_metadata(Uuid::new_v4()), None);
-
-        let mistake = Mistake::new(
-            "hablar".to_string(),
-            "habla".to_string(),
-            MistakeCategory::SpellingError {
-                context: "habla".to_string(),
+        let context = context_with(
+            "Hola",
+            PastLearningItems {
+                mistakes: vec![spelling_mistake()],
+                ..Default::default()
             },
         );
-
-        let user_id = Uuid::new_v4();
-        let branch_id = Uuid::new_v4();
-        let context = UserMessageWithContext::builder(user_id, msg)
-            .past_learning_items(PastLearningItems {
-                mistakes: vec![mistake],
-                explained: vec![],
-                translated: vec![],
-                exploratory: vec![],
-            })
-            .active_branch_id(branch_id)
-            .user_gender(UserGender::NonBinary)
-            .build();
 
         let json = serde_json::to_string(&context).unwrap();
         assert!(json.contains("\"message\""));
@@ -580,39 +566,30 @@ mod tests {
         assert_eq!(context.past_exploratory[0].id, exploratory.id);
     }
 
+    fn one_of_each_item() -> PastLearningItems {
+        use crate::models::agent::{Exploratory, Translated};
+
+        PastLearningItems {
+            mistakes: vec![spelling_mistake()],
+            explained: vec![Explained::new(
+                "órale".to_string(),
+                "Mexican slang".to_string(),
+            )],
+            translated: vec![Translated::new(
+                "hello".to_string(),
+                "hola".to_string(),
+                None,
+            )],
+            exploratory: vec![Exploratory::new(
+                "Use subjunctive".to_string(),
+                "Try 'Si fuera'".to_string(),
+            )],
+        }
+    }
+
     #[test]
     fn test_user_message_with_context_all_four_types() {
-        use crate::models::agent::{Explained, Exploratory, Mistake, MistakeCategory, Translated};
-
-        let msg = Message::user_message("Test".to_string(), test_metadata(Uuid::new_v4()), None);
-
-        let mistake = Mistake::new(
-            "hablar".to_string(),
-            "habla".to_string(),
-            MistakeCategory::SpellingError {
-                context: "habla".to_string(),
-            },
-        );
-
-        let explained = Explained::new("órale".to_string(), "Mexican slang".to_string());
-
-        let translated = Translated::new("hello".to_string(), "hola".to_string(), None);
-
-        let exploratory =
-            Exploratory::new("Use subjunctive".to_string(), "Try 'Si fuera'".to_string());
-
-        let user_id = Uuid::new_v4();
-        let branch_id = Uuid::new_v4();
-        let context = UserMessageWithContext::builder(user_id, msg.clone())
-            .past_learning_items(PastLearningItems {
-                mistakes: vec![mistake.clone()],
-                explained: vec![explained.clone()],
-                translated: vec![translated.clone()],
-                exploratory: vec![exploratory.clone()],
-            })
-            .active_branch_id(branch_id)
-            .user_gender(UserGender::NonBinary)
-            .build();
+        let context = context_with("Test", one_of_each_item());
 
         assert_eq!(context.past_mistakes.len(), 1);
         assert_eq!(context.past_explained.len(), 1);
@@ -627,9 +604,8 @@ mod tests {
         assert_eq!(deserialized.past_exploratory.len(), 1);
     }
 
-    #[test]
-    fn test_ai_action_request_serialization() {
-        let context = ConversationContext {
+    fn empty_conversation_context() -> ConversationContext {
+        ConversationContext {
             branch_id: None,
             activity: None,
             active_plan: None,
@@ -645,9 +621,13 @@ mod tests {
             teaching_mode: TeachingMode::Immersive,
             language_level: LanguageLevel::Cefr(CefrLevel::B1),
             context_messages: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn test_ai_action_request_serialization() {
         let action = AIActionRequest::StartConversation {
-            context: Box::new(context),
+            context: Box::new(empty_conversation_context()),
         };
         let json = serde_json::to_string(&action).unwrap();
         assert!(json.contains("StartConversation"));

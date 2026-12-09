@@ -120,27 +120,29 @@ mod tests {
     use super::*;
     use dialect_coach_shared::{Dialect, Formality};
 
-    #[test]
-    fn test_build_conversation_history_with_examples() {
-        use rig::completion::{Message as RigMessage, message::Text, message::UserContent};
+    fn user_history() -> Vec<RigMessage> {
+        use rig::completion::message::{Text, UserContent};
         use rig::one_or_many::OneOrMany;
 
-        let dialect = Dialect::SpanishMexican;
-        let doc1 = DialectDocument::new("Hello".to_string(), dialect, Some(Formality::Informal));
-        let doc2 = DialectDocument::new("Hola".to_string(), dialect, Some(Formality::Formal));
-
-        let conversation_history = vec![RigMessage::User {
+        vec![RigMessage::User {
             content: OneOrMany::one(UserContent::Text(Text {
                 text: "Test".to_string(),
                 additional_params: None,
             })),
-        }];
+        }]
+    }
+
+    #[test]
+    fn test_build_conversation_history_with_examples() {
+        let dialect = Dialect::SpanishMexican;
+        let doc1 = DialectDocument::new("Hello".to_string(), dialect, Some(Formality::Informal));
+        let doc2 = DialectDocument::new("Hola".to_string(), dialect, Some(Formality::Formal));
 
         let primary_examples = vec![doc1];
         let secondary_examples = vec![doc2];
 
         let history = build_conversation_history_with_examples(
-            &conversation_history,
+            &user_history(),
             &primary_examples,
             &secondary_examples,
         );
@@ -158,17 +160,7 @@ mod tests {
 
     #[test]
     fn test_build_conversation_history_without_examples() {
-        use rig::completion::{Message as RigMessage, message::Text, message::UserContent};
-        use rig::one_or_many::OneOrMany;
-
-        let conversation_history = vec![RigMessage::User {
-            content: OneOrMany::one(UserContent::Text(Text {
-                text: "Test".to_string(),
-                additional_params: None,
-            })),
-        }];
-
-        let history = build_conversation_history_with_examples(&conversation_history, &[], &[]);
+        let history = build_conversation_history_with_examples(&user_history(), &[], &[]);
 
         assert_eq!(history.len(), 1);
         match &history[0] {

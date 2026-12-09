@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use dialect_coach_shared::config::{CONFIG_PATH, load_config};
 use dialect_coach_shared::*;
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
@@ -18,8 +19,9 @@ fn main() -> Result<()> {
 
 fn get_admin_config() -> Result<(Client, String, String)> {
     dotenvy::dotenv().ok();
-    let config = dialect_coach_shared::config::load_config("config.yaml")
-        .context("FATAL: config.yaml not found or invalid. Ensure config.yaml exists in the working directory.")?;
+    let config = load_config(CONFIG_PATH).with_context(|| {
+        format!("FATAL: {CONFIG_PATH} not found or invalid. Ensure {CONFIG_PATH} exists in the working directory.")
+    })?;
     let backend_url = config.server.backend_url;
     let admin_token =
         env::var("ADMIN_TOKEN").context("FATAL: ADMIN_TOKEN environment variable must be set.")?;

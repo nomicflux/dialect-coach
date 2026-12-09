@@ -236,6 +236,18 @@ fn render_plan_list(
     }
 }
 
+fn create_plan_click(
+    show_create_plan: &UseStateHandle<bool>,
+    editing_plan_id: &UseStateHandle<Option<Uuid>>,
+) -> Callback<MouseEvent> {
+    let show_create_plan = show_create_plan.clone();
+    let editing_plan_id = editing_plan_id.clone();
+    Callback::from(move |_| {
+        editing_plan_id.set(None);
+        show_create_plan.set(true);
+    })
+}
+
 fn render_action_buttons(
     show_create_plan: UseStateHandle<bool>,
     show_generator: UseStateHandle<bool>,
@@ -245,14 +257,7 @@ fn render_action_buttons(
     file_input_ref: NodeRef,
     is_importing: bool,
 ) -> Html {
-    let on_create_click = {
-        let show_create_plan = show_create_plan.clone();
-        let editing_plan_id = editing_plan_id.clone();
-        Callback::from(move |_| {
-            editing_plan_id.set(None);
-            show_create_plan.set(true);
-        })
-    };
+    let on_create_click = create_plan_click(&show_create_plan, &editing_plan_id);
     let on_generate_click = {
         let show_generator = show_generator.clone();
         Callback::from(move |_| show_generator.set(true))

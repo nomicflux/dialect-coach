@@ -1,0 +1,21 @@
+#!/bin/bash
+# Downloads the embedding model the backend and corpus processor load from backend/vendor:
+# intfloat/multilingual-e5-base (MIT licence) at a fixed revision, with model.onnx compressed.
+# Needs the Hugging Face CLI: brew install hf
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+REVISION=835193815a3936a24a0ee7dc9e3d48c1fbb19c55
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+hf download intfloat/multilingual-e5-base \
+  config.json tokenizer.json special_tokens_map.json tokenizer_config.json onnx/model.onnx \
+  --revision "$REVISION" --local-dir "$TMP"
+
+mkdir -p backend/vendor
+cp "$TMP"/config.json "$TMP"/tokenizer.json "$TMP"/special_tokens_map.json \
+  "$TMP"/tokenizer_config.json backend/vendor/
+echo "Compressing the model (a few minutes)..."
+bzip2 -c "$TMP"/onnx/model.onnx > backend/vendor/model.onnx.bz2
+echo "Embedding model ready in backend/vendor."

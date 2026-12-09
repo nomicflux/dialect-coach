@@ -157,18 +157,20 @@ impl InviteCodeAuthService {
                 AuthError::Unauthorized(UnauthorizedReason::InviteCodeInvalid)
             })?;
 
-        let now = Self::current_timestamp();
+        Self::ensure_usable(&invite)?;
+        Ok(invite)
+    }
 
+    fn ensure_usable(invite: &dialect_coach_shared::InviteCode) -> Result<(), AuthError> {
         if invite.is_used() {
             return Err(AuthError::Unauthorized(UnauthorizedReason::InviteCodeUsed));
         }
-        if invite.is_expired(now) {
+        if invite.is_expired(Self::current_timestamp()) {
             return Err(AuthError::Unauthorized(
                 UnauthorizedReason::InviteCodeExpired,
             ));
         }
-
-        Ok(invite)
+        Ok(())
     }
 
     async fn check_username_available(&self, username: &str) -> Result<(), AuthError> {
@@ -221,6 +223,28 @@ mod tests {
 
     fn test_persistence() -> Arc<dyn UserPersistence> {
         Arc::new(InMemoryPersistence::new())
+    }
+
+    async fn seed_code(persistence: &Arc<dyn UserPersistence>, code: &str) {
+        persistence
+            .create_invite_code(&InviteCode::new(code.to_string(), None))
+            .await
+            .unwrap();
+    }
+
+    async fn create_testuser(
+        service: &InviteCodeAuthService,
+        email: &str,
+        code: &str,
+    ) -> Result<User> {
+        service
+            .create_user(
+                "testuser".to_string(),
+                email.to_string(),
+                AuthCredentials::Token(code.to_string()),
+                "password123".to_string(),
+            )
+            .await
     }
 
     #[tokio::test]
@@ -325,34 +349,15 @@ mod tests {
 
         let code1 = "CODE1";
         let code2 = "CODE2";
-        persistence
-            .create_invite_code(&InviteCode::new(code1.to_string(), None))
-            .await
-            .unwrap();
-        persistence
-            .create_invite_code(&InviteCode::new(code2.to_string(), None))
-            .await
-            .unwrap();
+        seed_code(&persistence, code1).await;
+        seed_code(&persistence, code2).await;
 
         let service = InviteCodeAuthService::new(persistence);
-        service
-            .create_user(
-                "testuser".to_string(),
-                "test1@example.com".to_string(),
-                AuthCredentials::Token(code1.to_string()),
-                "password123".to_string(),
-            )
+        create_testuser(&service, "test1@example.com", code1)
             .await
             .unwrap();
 
-        let result = service
-            .create_user(
-                "testuser".to_string(),
-                "test2@example.com".to_string(),
-                AuthCredentials::Token(code2.to_string()),
-                "password123".to_string(),
-            )
-            .await;
+        let result = create_testuser(&service, "test2@example.com", code2).await;
 
         assert!(matches!(
             result.unwrap_err().downcast::<AuthError>().unwrap(),

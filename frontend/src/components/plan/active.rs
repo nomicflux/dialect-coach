@@ -1,5 +1,5 @@
 use dialect_coach_shared::models::{
-    LanguagePlan, PlanContent, StepStatus, StepType, learning_item::LearningItemType,
+    LanguagePlan, LearningItem, PlanContent, StepStatus, StepType, learning_item::LearningItemType,
 };
 use yew::prelude::*;
 
@@ -78,6 +78,31 @@ fn render_step_icon(step_type: &StepType) -> Html {
     }
 }
 
+fn render_content_block(item: &LearningItem) -> Html {
+    match &item.item {
+        LearningItemType::Translation(trans) => html! {
+            <div class="content-block-view vocab">
+                <h6 class="content-title">{"Translation"}</h6>
+                <div class="translation-pair">
+                    <span class="word">{&trans.translated_word}</span>
+                    <span class="arrow">{" → "}</span>
+                    <span class="trans">{&trans.translated_to}</span>
+                </div>
+                if let Some(ctx) = &trans.context {
+                    <div class="context-note">{ctx}</div>
+                }
+            </div>
+        },
+        LearningItemType::Explanation(expl) => html! {
+            <div class="content-block-view grammar">
+                <h6 class="content-title">{format!("Explanation: {}", expl.new_phrase)}</h6>
+                <p class="content-desc">{&expl.explanation}</p>
+            </div>
+        },
+        _ => html! {},
+    }
+}
+
 fn render_plan_content(content: &PlanContent) -> Html {
     if content.items.is_empty() {
         return html! {};
@@ -86,30 +111,7 @@ fn render_plan_content(content: &PlanContent) -> Html {
     html! {
         <div class="active-step-content-blocks">
 
-            {for content.items.iter().map(|item| {
-                match &item.item {
-                     LearningItemType::Translation(trans) => html! {
-                        <div class="content-block-view vocab">
-                            <h6 class="content-title">{"Translation"}</h6>
-                            <div class="translation-pair">
-                                <span class="word">{&trans.translated_word}</span>
-                                <span class="arrow">{" → "}</span>
-                                <span class="trans">{&trans.translated_to}</span>
-                            </div>
-                            if let Some(ctx) = &trans.context {
-                                <div class="context-note">{ctx}</div>
-                            }
-                        </div>
-                    },
-                    LearningItemType::Explanation(expl) => html! {
-                        <div class="content-block-view grammar">
-                            <h6 class="content-title">{format!("Explanation: {}", expl.new_phrase)}</h6>
-                            <p class="content-desc">{&expl.explanation}</p>
-                        </div>
-                    },
-                     _ => html! {}
-                }
-            })}
+            {for content.items.iter().map(render_content_block)}
         </div>
     }
 }

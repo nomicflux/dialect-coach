@@ -80,6 +80,34 @@ fn get_branch_display_name(messages: &[Message], branch: &ConversationBranch) ->
     }
 }
 
+fn render_switch_button(branch_id: Uuid, on_switch: &Option<Callback<Uuid>>) -> Html {
+    let Some(callback) = on_switch else {
+        return html! {};
+    };
+    let cb = callback.clone();
+    html! {
+        <button
+            class="branch-button"
+            onclick={Callback::from(move |_| cb.emit(branch_id))}
+            title="Switch to this branch"
+        >{"→"}</button>
+    }
+}
+
+fn render_delete_button(branch_id: Uuid, on_delete: &Option<Callback<Uuid>>) -> Html {
+    let Some(callback) = on_delete else {
+        return html! {};
+    };
+    let cb = callback.clone();
+    html! {
+        <button
+            class="branch-button branch-button--delete"
+            onclick={Callback::from(move |_| cb.emit(branch_id))}
+            title="Delete branch"
+        >{"×"}</button>
+    }
+}
+
 fn render_branch_item(
     branch: &ConversationBranch,
     messages: &[Message],
@@ -105,34 +133,8 @@ fn render_branch_item(
                 <span class="branch-count">{format!("({} msgs)", message_count)}</span>
             </div>
             <div class="branch-actions">
-                {if !is_active {
-                    if let Some(callback) = on_switch {
-                        let cb = callback.clone();
-                        html! {
-                            <button
-                                class="branch-button"
-                                onclick={Callback::from(move |_| cb.emit(branch_id))}
-                                title="Switch to this branch"
-                            >{"→"}</button>
-                        }
-                    } else {
-                        html! {}
-                    }
-                } else {
-                    html! {}
-                }}
-                {if let Some(callback) = on_delete {
-                    let cb = callback.clone();
-                    html! {
-                        <button
-                            class="branch-button branch-button--delete"
-                            onclick={Callback::from(move |_| cb.emit(branch_id))}
-                            title="Delete branch"
-                        >{"×"}</button>
-                    }
-                } else {
-                    html! {}
-                }}
+                {if is_active { html! {} } else { render_switch_button(branch_id, on_switch) }}
+                {render_delete_button(branch_id, on_delete)}
             </div>
         </div>
     }

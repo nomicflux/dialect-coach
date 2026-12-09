@@ -32,48 +32,64 @@ fn render_header(title: &str, on_close: Callback<MouseEvent>) -> Html {
     }
 }
 
+fn focusable_elements(panel: &web_sys::HtmlElement) -> Option<Vec<web_sys::HtmlElement>> {
+    let nodes = panel.query_selector_all("button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex='0']").ok()?;
+    Some(
+        (0..nodes.length())
+            .filter_map(|i| nodes.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+            .collect(),
+    )
+}
+
+fn active_element() -> Option<web_sys::Element> {
+    web_sys::window()?.document()?.active_element()
+}
+
+fn wrap_focus(event: &KeyboardEvent, elements: &[web_sys::HtmlElement], active: &web_sys::Element) {
+    if let (Some(first), Some(last)) = (elements.first(), elements.last()) {
+        let target = if event.shift_key() && *active == **first {
+            Some(last)
+        } else if !event.shift_key() && *active == **last {
+            Some(first)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            event.prevent_default();
+            let _ = target.focus();
+        }
+    }
+}
+
+fn handle_dialog_key(event: &KeyboardEvent, panel: &NodeRef, close: &Callback<()>) {
+    if event.key() == "Escape" {
+        event.prevent_default();
+        close.emit(());
+        return;
+    }
+    if event.key() != "Tab" {
+        return;
+    }
+    let Some(panel) = panel.cast::<web_sys::HtmlElement>() else {
+        return;
+    };
+    let Some(elements) = focusable_elements(&panel) else {
+        return;
+    };
+    let Some(active) = active_element() else {
+        return;
+    };
+    wrap_focus(event, &elements, &active);
+}
+
 pub(super) fn dialog_keydown(
     panel: NodeRef,
     close: Callback<()>,
     trap: bool,
 ) -> Callback<KeyboardEvent> {
     Callback::from(move |event: KeyboardEvent| {
-        if !trap {
-            return;
-        }
-        if event.key() == "Escape" {
-            event.prevent_default();
-            close.emit(());
-            return;
-        }
-        if event.key() != "Tab" {
-            return;
-        }
-        let Some(panel) = panel.cast::<web_sys::HtmlElement>() else {
-            return;
-        };
-        let Ok(nodes) = panel.query_selector_all("button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex='0']") else { return; };
-        let elements: Vec<_> = (0..nodes.length())
-            .filter_map(|i| nodes.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
-            .collect();
-        let Some(active) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-        else {
-            return;
-        };
-        if let (Some(first), Some(last)) = (elements.first(), elements.last()) {
-            let target = if event.shift_key() && active == **first {
-                Some(last)
-            } else if !event.shift_key() && active == **last {
-                Some(first)
-            } else {
-                None
-            };
-            if let Some(target) = target {
-                event.prevent_default();
-                let _ = target.focus();
-            }
+        if trap {
+            handle_dialog_key(&event, &panel, &close);
         }
     })
 }

@@ -90,10 +90,10 @@
     - You are FORBIDDEN from writing code to fix a "Likely" cause.
     - You must have **Dispositive Evidence** (Law #8) that a specific cause exists before you can write a specific fix.
     - Writing "Defensive Code" for unproven bugs is strictly prohibited.
-25. **The Plan Is Law**:
-    - The Implementation Plan is a **Binding Contract**.
-    - **Zero Improvisation**: You generally may not add features (e.g., "Backgrounds" when "Borders" were asked) without a Plan Amendment.
-    - If you discover a better way, you must **Ask Permission** to change the plan. You cannot unilaterally "upgrade" the design.
+25. **The Explicitly User-Authorized Implementation Plan Is Law**:
+    - This rule applies only to a literal implementation plan that the user has explicitly authorized and directly told you to follow. Only that implementation plan is a **Binding Contract**. Finding a plan does not give it authority.
+    - **Zero Improvisation**: You generally may not add features (e.g., "Backgrounds" when "Borders" were asked) without an amendment to that implementation plan.
+    - If you discover a better way, you must **Ask Permission** to change that implementation plan. You cannot unilaterally "upgrade" the design.
 26. **Research Integrity (Anti-Hallucination Protocol)**:
     - **No Blind Citations**: You are forbidden from pasting a URL without reading its content (via `read_url` or browser).
     - **No "General Knowledge"**: You cannot answer specific technical questions (e.g., "Does library X support Y?") from training data. You must open the documentation page *during the session* to verify.
@@ -145,9 +145,11 @@
 | **Internal Thought: "I just need to finish this one thing..."** | **ABORT**: The Goal has ceased to exist. Prioritizing Goal > Command is Insubordination. | Law #11 |
 | **Starting search to find specific pattern X** | **STOP**: Switch to Inductive Mode. Search for "How do others do it?" not "Does X exist?" | Law #22 |
 | **Debugging CSS/Visual Bug** | **SYSTEM CHECK**: Inspect Parent Container & Computed Styles. Do not assume CSS file = Truth. | Law #23 |
-| **Urge to add "better" feature not in plan** | **STOP**: Check Plan. If not present, Ask Permission. | Law #25 |
+| **Urge to add "better" feature not in the implementation plan the user explicitly told you to follow** | **STOP**: Check that explicitly authorized implementation plan. If the feature is not present, Ask Permission. Finding a plan does not authorize following it. | Law #25 |
 | **User responds with skepticism/criticism** | **HALT**: Skepticism is an ACTIVE RESTRICTION. Do not proceed. Do not fix. Wait for explicit GO. | Law #4 |
 | **Explanation/Clarification Needed** | **HALT EXECUTION**: Explain only. Wait for confirmation. | Law #30 |
+
+While the user has said AFK, Law 4 and the 'Ambiguity / Conflict | ASK' row apply only through the BLOCKER line in ~/.claude/CLAUDE.md.
 
 ## III. RECORD OF FAILURES
 
@@ -155,3 +157,4 @@
 - You **MUST** read `docs/LESSONS_LEARNED.md` immediately after reading this file. Do not proceed until you have done so.
 - Listen to their advice. It will tell you how to TRULY be helpful and efficient, and how your internal biases are often unhelpful, inefficient, and unprofessional.
 - When you have notably failed a task to the point where the user is terminating you or asking for a post mortem, add your own insights if they are not present.
+- Git history is not a source of truth for code; see ~/.claude/CLAUDE.md 'Git'.

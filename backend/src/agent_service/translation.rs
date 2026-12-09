@@ -59,31 +59,43 @@ impl TranslationAgent {
         let prompt = build_translation_prompt(params);
         tracing::debug!("Translation Agent Prompt:\n{}", prompt);
 
-        let request = CompletionRequest {
-            format: CompletionFormat::Json,
-            preamble: &system_content,
-            prompt: &prompt,
-            history: &[],
-            max_tokens: 256,
-            temperature: 0.0,
-        };
+        let request = translation_request(&system_content, &prompt);
 
         let (result, usage) = retry_completion_call(self.agent.as_ref(), &request, 3).await;
-        match result {
-            Ok(response) => {
+        let parsed = result
+            .and_then(|response| {
                 tracing::debug!("Translation Agent Raw Response:\n{}", response);
-                match try_parse_translation_output(&response) {
-                    Ok(output) => {
-                        log_translation_success(&output);
-                        (Ok(output), usage)
-                    }
-                    Err(e) => (Err(e), usage),
-                }
-            }
-            Err(e) => (Err(e), usage),
-        }
+                try_parse_translation_output(&response)
+            })
+            .inspect(log_translation_success);
+        (parsed, usage)
     }
 }
+
+fn translation_request<'a>(system_content: &'a str, prompt: &'a str) -> CompletionRequest<'a> {
+    CompletionRequest {
+        format: CompletionFormat::Json,
+        preamble: system_content,
+        prompt,
+        history: &[],
+        max_tokens: 256,
+        temperature: 0.0,
+    }
+}
+
+const TRANSLATION_GUIDANCE: &str = r#"# CRITICAL: FOREIGN IMPORTS WARNING
+Do NOT translate English words that are commonly used as loanwords in this dialect.
+Examples of words to KEEP in English:
+- Brand names and proper nouns
+- Words that have been adopted into the dialect with no native equivalent
+- Words the dialect commonly uses in English form
+
+Only translate when the user is clearly code-switching back to English, NOT using established loanwords.
+
+# RULES
+- Log translations only, not conversational responses
+- Do not duplicate previously logged translations
+- Translate the full phrases that the user requests"#;
 
 fn build_translation_system_content(params: &TranslationAgentParams<'_>) -> String {
     let language_instr = build_language_instruction(params.language_option);
@@ -100,19 +112,7 @@ You identify English words/phrases in the user's message that should be translat
 # CONTEXT
 Target dialect: {} at {} formality.{}
 
-# CRITICAL: FOREIGN IMPORTS WARNING
-Do NOT translate English words that are commonly used as loanwords in this dialect.
-Examples of words to KEEP in English:
-- Brand names and proper nouns
-- Words that have been adopted into the dialect with no native equivalent
-- Words the dialect commonly uses in English form
-
-Only translate when the user is clearly code-switching back to English, NOT using established loanwords.
-
-# RULES
-- Log translations only, not conversational responses
-- Do not duplicate previously logged translations
-- Translate the full phrases that the user requests
+{}
 
 # OUTPUT FORMAT
 {}
@@ -123,6 +123,7 @@ Return {{"translated": []}} when nothing requires translation."#,
         params.dialect.name(),
         params.formality.name(),
         lang_section,
+        TRANSLATION_GUIDANCE,
         JSON_OUTPUT_INSTRUCTION,
     )
 }

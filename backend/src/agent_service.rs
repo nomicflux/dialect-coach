@@ -51,7 +51,8 @@ pub struct AgentService {
     pub planning_agent: Arc<dyn CompletionAgent>,
     pub ocr_agent: Arc<dyn CompletionAgent>,
     pub pronunciation_agent: Arc<dyn CompletionAgent>,
-    pub qdrant: Arc<QdrantService>,
+    /// None when Qdrant is disabled: replies then use no corpus examples.
+    pub qdrant: Option<Arc<QdrantService>>,
     pub embeddings: Arc<dyn TextEmbedder>,
     pub keyword_extractor: Arc<keyword_extraction::KeywordExtractor>,
 }
@@ -59,7 +60,7 @@ pub struct AgentService {
 impl AgentService {
     pub fn from_config(
         llm_config: &LlmConfig,
-        qdrant: Arc<QdrantService>,
+        qdrant: Option<Arc<QdrantService>>,
         embeddings: Arc<dyn TextEmbedder>,
     ) -> Result<Self> {
         let load_agent = |name| load_channel_agent(llm_config, name, |key| env::var(key).ok());
@@ -210,7 +211,7 @@ mod tests {
     fn hosted_config() -> LlmConfig {
         dialect_coach_shared::config::load_config(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../config.yaml"
+            "/../config/config.yaml"
         ))
         .unwrap()
         .llm
@@ -226,7 +227,8 @@ mod tests {
         let qdrant = QdrantService::new(&qdrant_url, &qdrant_key).await.unwrap();
         let embeddings = EmbeddingService::new().unwrap();
         let agent =
-            AgentService::from_config(&config, Arc::new(qdrant), Arc::new(embeddings)).unwrap();
+            AgentService::from_config(&config, Some(Arc::new(qdrant)), Arc::new(embeddings))
+                .unwrap();
         assert_eq!(agent.response_agent.provider(), OPENAI_PROVIDER);
         assert!(!agent.response_agent.model().is_empty());
     }

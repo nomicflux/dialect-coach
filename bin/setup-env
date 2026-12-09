@@ -1,0 +1,20 @@
+#!/bin/bash
+# Creates .env from .env.example, filling in freshly generated secrets.
+# Leaves an existing .env alone: it holds your real keys.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ -e .env ]; then
+  echo ".env already exists; edit it directly." >&2
+  exit 1
+fi
+
+secret() { openssl rand -hex 32; }
+
+sed -e "s/^JWT_SECRET=.*/JWT_SECRET=$(secret)/" \
+    -e "s/^ADMIN_TOKEN=.*/ADMIN_TOKEN=$(secret)/" \
+    -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(secret)/" \
+    .env.example > .env
+
+echo "Created .env with the app's own secrets (JWT_SECRET, ADMIN_TOKEN, POSTGRES_PASSWORD) generated."
+echo "Now paste the keys from your own accounts, OPENAI_API_KEY and ANTHROPIC_API_KEY, into it."

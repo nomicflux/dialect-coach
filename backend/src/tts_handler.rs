@@ -36,26 +36,21 @@ async fn track_tts_usage(
     );
 
     crate::usage_tracker::add_tts_usage(&mut usage_stats, characters, now, 24);
-    let updated_usage = usage_stats.clone();
+    save_tts_usage(state, user_id, usage_stats).await;
+}
 
+/// Saves the user's updated usage, then pushes it to their open connections.
+async fn save_tts_usage(state: &TtsState, user_id: uuid::Uuid, usage_stats: UsageStats) {
     match state
         .user_persistence
         .save_usage_stats(user_id, &usage_stats)
         .await
     {
         Ok(_) => {
-            tracing::info!(
-                user_id = %user_id,
-                "Successfully saved TTS usage stats"
-            );
-            crate::websocket::registry::push_usage(&state.connections, user_id, updated_usage)
-                .await;
+            tracing::info!(user_id = %user_id, "Successfully saved TTS usage stats");
+            crate::websocket::registry::push_usage(&state.connections, user_id, usage_stats).await;
         }
-        Err(e) => tracing::error!(
-            user_id = %user_id,
-            "Failed to save TTS usage stats: {}",
-            e
-        ),
+        Err(e) => tracing::error!(user_id = %user_id, "Failed to save TTS usage stats: {}", e),
     }
 }
 
@@ -281,9 +276,9 @@ mod tests {
     }
 
     fn tts_state(persistence: Arc<TestPersistence>, connections: Connections) -> TtsState {
-        let app_config = dialect_coach_shared::config::load_config(&format!(
-            "{}/../config.yaml",
-            env!("CARGO_MANIFEST_DIR")
+        let app_config = dialect_coach_shared::config::load_config(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../config/config.yaml"
         ))
         .unwrap();
         TtsState {

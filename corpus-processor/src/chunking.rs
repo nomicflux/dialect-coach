@@ -32,28 +32,60 @@ impl ChunkConfig {
     }
 }
 
-/// Chunk text into overlapping segments, preferring sentence and word boundaries.
-pub fn chunk_text(text: &str, config: &ChunkConfig) -> Result<Vec<String>> {
-    config.validate()?;
-    let text = text.trim();
-    let chars: Vec<_> = text.char_indices().collect();
-    let byte_at = |index: usize| chars.get(index).map_or(text.len(), |&(byte, _)| byte);
-    let sentence_boundary = |end: usize| {
-        let (_, c) = chars[end - 1];
+struct Scan<'a> {
+    text: &'a str,
+    chars: Vec<(usize, char)>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            chars: text.char_indices().collect(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.chars.len()
+    }
+
+    fn is_space(&self, index: usize) -> bool {
+        self.chars[index].1.is_whitespace()
+    }
+
+    fn byte_at(&self, index: usize) -> usize {
+        self.chars
+            .get(index)
+            .map_or(self.text.len(), |&(byte, _)| byte)
+    }
+
+    fn slice(&self, start: usize, end: usize) -> String {
+        self.text[self.byte_at(start)..self.byte_at(end)]
+            .trim()
+            .to_owned()
+    }
+
+    fn sentence_boundary(&self, end: usize) -> bool {
+        let (_, c) = self.chars[end - 1];
         matches!(c, '。' | '！' | '？')
             || (matches!(c, '.' | '!' | '?' | '؟')
-                && chars.get(end).is_none_or(|&(_, next)| next.is_whitespace()))
-    };
-    let word_boundary = |end: usize| {
-        !chars[end - 1].1.is_whitespace()
-            && chars
+                && self
+                    .chars
+                    .get(end)
+                    .is_none_or(|&(_, next)| next.is_whitespace()))
+    }
+
+    fn word_boundary(&self, end: usize) -> bool {
+        !self.is_space(end - 1)
+            && self
+                .chars
                 .get(end)
                 .is_some_and(|&(_, next)| next.is_whitespace())
-    };
+    }
 
-    let align_overlap_start = |start: usize, next: usize| {
+    fn align_overlap_start(&self, start: usize, next: usize) -> usize {
         // Keep scalar overlap if there is no boundary before the next new text.
-        let is_boundary = |index| sentence_boundary(index) || chars[index - 1].1.is_whitespace();
+        let is_boundary = |index| self.sentence_boundary(index) || self.is_space(index - 1);
         let start = if start > 0 && !is_boundary(start) {
             ((start + 1)..=next)
                 .find(|&index| is_boundary(index))
@@ -62,51 +94,75 @@ pub fn chunk_text(text: &str, config: &ChunkConfig) -> Result<Vec<String>> {
             start
         };
         (start..next)
-            .find(|&index| !chars[index].1.is_whitespace())
+            .find(|&index| !self.is_space(index))
             .unwrap_or(next)
-    };
+    }
 
-    let mut chunks = Vec::new();
-    let mut next = 0;
-    let mut previous_end: usize = 0;
-    while next < chars.len() {
-        let limit = next.saturating_add(config.max_chunk_size).min(chars.len());
+    fn find_end(&self, next: usize, previous_end: usize, available: usize, limit: usize) -> usize {
+        // Try to keep overlap, then shorten it if that keeps the new text intact.
+        let mut with_overlap = (next + 1)..=available;
+        let mut after_overlap = (available + 1)..=limit;
+        with_overlap
+            .clone()
+            .rfind(|&end| self.sentence_boundary(end))
+            .or_else(|| {
+                after_overlap
+                    .clone()
+                    .find(|&end| self.sentence_boundary(end))
+            })
+            .or_else(|| with_overlap.rfind(|&end| self.word_boundary(end)))
+            .or_else(|| {
+                after_overlap.find(|&end| {
+                    self.word_boundary(end) || (end == self.len() && next > previous_end)
+                })
+            })
+            .unwrap_or(available)
+    }
+
+    fn span(&self, next: usize, previous_end: usize, config: &ChunkConfig) -> (usize, usize) {
+        let max = config.max_chunk_size;
+        let limit = next.saturating_add(max).min(self.len());
         // Include the original separator in the budget and leave room for new text.
         let overlap_start = previous_end.saturating_sub(config.overlap);
-        let earliest_start = (next + 1).saturating_sub(config.max_chunk_size);
-        let start = align_overlap_start(overlap_start.max(earliest_start), next);
-        let available = start.saturating_add(config.max_chunk_size).min(limit);
-
-        let end = if available == chars.len() {
+        let earliest_start = (next + 1).saturating_sub(max);
+        let start = self.align_overlap_start(overlap_start.max(earliest_start), next);
+        let available = start.saturating_add(max).min(limit);
+        let end = if available == self.len() {
             available
         } else {
-            // Try to keep overlap, then shorten it if that keeps the new text intact.
-            let mut with_overlap = (next + 1)..=available;
-            let mut after_overlap = (available + 1)..=limit;
-            with_overlap
-                .clone()
-                .rfind(|&end| sentence_boundary(end))
-                .or_else(|| after_overlap.clone().find(|&end| sentence_boundary(end)))
-                .or_else(|| with_overlap.rfind(|&end| word_boundary(end)))
-                .or_else(|| {
-                    after_overlap.find(|&end| {
-                        word_boundary(end) || (end == chars.len() && next > previous_end)
-                    })
-                })
-                .unwrap_or(available)
+            self.find_end(next, previous_end, available, limit)
         };
-        let start = align_overlap_start(start.max(end.saturating_sub(config.max_chunk_size)), next);
-        let chunk = text[byte_at(start)..byte_at(end)].trim();
-        chunks.push(chunk.to_owned());
+        let start = self.align_overlap_start(start.max(end.saturating_sub(max)), next);
+        (start, end)
+    }
 
-        previous_end = end;
-        while previous_end > next && chars[previous_end - 1].1.is_whitespace() {
-            previous_end -= 1;
+    fn trim_back(&self, mut end: usize, floor: usize) -> usize {
+        while end > floor && self.is_space(end - 1) {
+            end -= 1;
         }
-        next = end;
-        while next < chars.len() && chars[next].1.is_whitespace() {
-            next += 1;
+        end
+    }
+
+    fn skip_space(&self, mut index: usize) -> usize {
+        while index < self.len() && self.is_space(index) {
+            index += 1;
         }
+        index
+    }
+}
+
+/// Chunk text into overlapping segments, preferring sentence and word boundaries.
+pub fn chunk_text(text: &str, config: &ChunkConfig) -> Result<Vec<String>> {
+    config.validate()?;
+    let scan = Scan::new(text.trim());
+    let mut chunks = Vec::new();
+    let mut next = 0;
+    let mut previous_end = 0;
+    while next < scan.len() {
+        let (start, end) = scan.span(next, previous_end, config);
+        chunks.push(scan.slice(start, end));
+        previous_end = scan.trim_back(end, next);
+        next = scan.skip_space(end);
     }
     Ok(chunks)
 }

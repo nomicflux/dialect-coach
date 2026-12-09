@@ -15,16 +15,13 @@ fn example_config(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)
 }
 
-fn channel(driver: &str, endpoint: &str, use_mmap: Option<bool>) -> ResolvedChannel {
+fn providers_yaml(driver: &str) -> String {
     let think = if driver == "ollama" {
         "think: false"
     } else {
         ""
     };
-    let mmap_option = use_mmap.map_or_else(String::new, |value| format!("use_mmap: {value}"));
-    let mut config = NamedTempFile::new().unwrap();
-    write!(
-        config,
+    format!(
         r#"llm:
   providers:
     other:
@@ -36,7 +33,14 @@ fn channel(driver: &str, endpoint: &str, use_mmap: Option<bool>) -> ResolvedChan
       model: provider-default
       base_url: http://unused.example
       {think}
-  channels:
+"#
+    )
+}
+
+fn channels_yaml(use_mmap: Option<bool>) -> String {
+    let mmap_option = use_mmap.map_or_else(String::new, |value| format!("use_mmap: {value}"));
+    format!(
+        r#"  channels:
     corpus:
       provider: selected
       model: configured-tagger
@@ -45,6 +49,16 @@ fn channel(driver: &str, endpoint: &str, use_mmap: Option<bool>) -> ResolvedChan
       request_timeout_seconds: 1
       {mmap_option}
 "#
+    )
+}
+
+fn channel(driver: &str, endpoint: &str, use_mmap: Option<bool>) -> ResolvedChannel {
+    let mut config = NamedTempFile::new().unwrap();
+    write!(
+        config,
+        "{}{}",
+        providers_yaml(driver),
+        channels_yaml(use_mmap)
     )
     .unwrap();
     load_corpus_channel(config.path(), Some(endpoint)).unwrap()
@@ -58,57 +72,63 @@ fn enrichment() -> Value {
     })
 }
 
+fn ollama_body(submission: Option<Value>, text: String) -> Value {
+    let message = match submission {
+        Some(arguments) => json!({
+            "role": "assistant", "content": "", "thinking": "Not enrichment JSON",
+            "tool_calls": [{"function": {"name": "submit", "arguments": arguments}}]
+        }),
+        None => json!({"role": "assistant", "content": text}),
+    };
+    json!({
+        "model": "configured-tagger", "created_at": "2026-01-01T00:00:00Z",
+        "message": message, "done": true, "done_reason": "stop",
+        "prompt_eval_count": 13, "eval_count": 9
+    })
+}
+
+fn openai_body(submission: Option<Value>, text: String) -> Value {
+    let output = match submission {
+        Some(arguments) => json!({
+            "type": "function_call", "id": "fc_test", "call_id": "call_test",
+            "name": "submit", "status": "completed", "arguments": arguments.to_string()
+        }),
+        None => json!({
+            "type": "message", "id": "msg_test", "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]
+        }),
+    };
+    json!({
+        "id": "resp_test", "object": "response", "created_at": 0,
+        "status": "completed", "model": "configured-tagger", "tools": [],
+        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+        "output": [output]
+    })
+}
+
+fn anthropic_body(submission: Option<Value>, text: String) -> Value {
+    let (reason, content) = match submission {
+        Some(input) => (
+            "tool_use",
+            json!({"type": "tool_use", "id": "tool_test", "name": "submit", "input": input}),
+        ),
+        None => ("end_turn", json!({"type": "text", "text": text})),
+    };
+    json!({
+        "id": "msg_test", "type": "message", "model": "configured-tagger",
+        "role": "assistant", "stop_reason": reason, "content": [content],
+        "usage": {"input_tokens": 3, "output_tokens": 1}
+    })
+}
+
 fn provider_reply(driver: ProviderDriver, submission: Option<Value>) -> ResponseTemplate {
     // A successful HTTP reply with JSON in assistant text still lacks a submit call.
     let text = enrichment().to_string();
     let body = match driver {
-        ProviderDriver::Ollama => {
-            let message = match submission {
-                Some(arguments) => json!({
-                    "role": "assistant", "content": "", "thinking": "Not enrichment JSON",
-                    "tool_calls": [{"function": {"name": "submit", "arguments": arguments}}]
-                }),
-                None => json!({"role": "assistant", "content": text}),
-            };
-            json!({
-                "model": "configured-tagger", "created_at": "2026-01-01T00:00:00Z",
-                "message": message, "done": true, "done_reason": "stop",
-                "prompt_eval_count": 13, "eval_count": 9
-            })
-        }
-        ProviderDriver::OpenAi => {
-            let output = match submission {
-                Some(arguments) => json!({
-                    "type": "function_call", "id": "fc_test", "call_id": "call_test",
-                    "name": "submit", "status": "completed", "arguments": arguments.to_string()
-                }),
-                None => json!({
-                    "type": "message", "id": "msg_test", "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": text, "annotations": []}]
-                }),
-            };
-            json!({
-                "id": "resp_test", "object": "response", "created_at": 0,
-                "status": "completed", "model": "configured-tagger", "tools": [],
-                "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
-                "output": [output]
-            })
-        }
-        ProviderDriver::Anthropic => {
-            let (reason, content) = match submission {
-                Some(input) => (
-                    "tool_use",
-                    json!({"type": "tool_use", "id": "tool_test", "name": "submit", "input": input}),
-                ),
-                None => ("end_turn", json!({"type": "text", "text": text})),
-            };
-            json!({
-                "id": "msg_test", "type": "message", "model": "configured-tagger",
-                "role": "assistant", "stop_reason": reason, "content": [content],
-                "usage": {"input_tokens": 3, "output_tokens": 1}
-            })
-        }
+        ProviderDriver::Ollama => ollama_body(submission, text),
+        ProviderDriver::OpenAi => openai_body(submission, text),
+        ProviderDriver::Anthropic => anthropic_body(submission, text),
     };
     ResponseTemplate::new(200).set_body_json(body)
 }
@@ -146,7 +166,13 @@ fn assert_enrichment(data: EnrichedData) {
 
 #[test]
 fn actual_configs_resolve_corpus_with_selected_settings_and_credentials() {
-    let hosted = load_corpus_channel(&example_config("config.yaml"), None).unwrap();
+    assert_hosted_config();
+    assert_local_config();
+}
+
+fn assert_hosted_config() {
+    let hosted =
+        load_corpus_channel(&example_config("corpus-processor/config/config.yaml"), None).unwrap();
     assert_eq!(hosted.provider, "openai");
     assert_eq!(hosted.driver, ProviderDriver::OpenAi);
     assert_eq!(hosted.model, "gpt-5-nano");
@@ -166,7 +192,9 @@ fn actual_configs_resolve_corpus_with_selected_settings_and_credentials() {
         error.to_string(),
         "Missing API key for corpus channel (set OPENAI_API_KEY)"
     );
+}
 
+fn assert_local_config() {
     let local = load_corpus_channel(&example_config("config.ollama.yaml"), None).unwrap();
     assert_eq!(local.provider, "local");
     assert_eq!(local.driver, ProviderDriver::Ollama);
@@ -220,7 +248,10 @@ async fn ollama_sends_submit_tool_with_no_cloud_key() {
         .headers
         .keys()
         .any(|name| name.as_str() == "authorization"));
-    let body: Value = request.body_json().unwrap();
+    assert_ollama_submit_body(&request.body_json().unwrap());
+}
+
+fn assert_ollama_submit_body(body: &Value) {
     assert_eq!(body["model"], "configured-tagger");
     assert!(body.get("format").is_none());
     assert_eq!(body["stream"], false);
@@ -260,6 +291,10 @@ async fn ollama_prompt_identifies_every_shared_dialect() {
     }
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), dialects.len());
+    assert_dialect_prompts(&requests, dialects);
+}
+
+fn assert_dialect_prompts(requests: &[Request], dialects: Vec<Dialect>) {
     for (request, dialect) in requests.iter().zip(dialects) {
         let body: Value = request.body_json().unwrap();
         let identity = format!("{} ({})", dialect.name(), dialect.id());
@@ -269,48 +304,62 @@ async fn ollama_prompt_identifies_every_shared_dialect() {
     }
 }
 
+const TAGGING_CASES: [(Dialect, &str, [&str; 3], &str); 5] = [
+    (
+        Dialect::EnglishGeneralAmerican,
+        "Could you grab a cart at the grocery store? I'll wait by the elevator.",
+        [
+            "Can I help with anything?",
+            "What should I do while you wait?",
+            "Should I meet you here or get something first?",
+        ],
+        "grocery store",
+    ),
+    (
+        Dialect::MandarinPutonghua,
+        "我们坐地铁去吧。",
+        ["怎么去？", "坐什么车？", "要打车吗？"],
+        "地铁",
+    ),
+    (
+        Dialect::MandarinTaiwanese,
+        "我們搭捷運去吧。",
+        ["怎麼去？", "搭什麼車？", "要坐計程車嗎？"],
+        "捷運",
+    ),
+    (
+        Dialect::PersianTehrani,
+        "با مترو بریم.",
+        ["چی کار کنیم؟", "چطوری بریم؟", "با ماشین بریم؟"],
+        "مترو",
+    ),
+    (
+        Dialect::PersianTajik,
+        "Бо метро меравем.",
+        ["Чӣ кор мекунем?", "Чӣ хел меравем?", "Бо мошин равем?"],
+        "метро",
+    ),
+];
+
+fn assert_tagging_prompt(prompt: &str, source: &str) {
+    assert!(prompt.contains(source));
+    assert!(prompt.contains("Generate 3 distinct conversational turns"));
+    assert!(prompt.contains("would ELICIT this text as a response"));
+    assert!(prompt.contains("What did the OTHER person say immediately before this?"));
+    assert!(prompt.contains("Code Switching if common"));
+    assert!(prompt.contains("dialects of the same language"));
+    assert!(prompt.contains("Allow natural code-switching when the target dialect is present"));
+    assert!(prompt.contains("when the target is an English dialect"));
+    assert!(prompt.contains("preserve the source writing system and script variant"));
+}
+
 #[tokio::test]
 async fn ollama_tagging_request_preserves_target_and_input_script() {
     let server = MockServer::start().await;
     let channel = channel("ollama", &server.uri(), None);
     let client = LlmClient::new(&channel, |_| panic!("Unexpected credential lookup")).unwrap();
 
-    for (dialect, source, triggers, keyword) in [
-        (
-            Dialect::EnglishGeneralAmerican,
-            "Could you grab a cart at the grocery store? I'll wait by the elevator.",
-            [
-                "Can I help with anything?",
-                "What should I do while you wait?",
-                "Should I meet you here or get something first?",
-            ],
-            "grocery store",
-        ),
-        (
-            Dialect::MandarinPutonghua,
-            "我们坐地铁去吧。",
-            ["怎么去？", "坐什么车？", "要打车吗？"],
-            "地铁",
-        ),
-        (
-            Dialect::MandarinTaiwanese,
-            "我們搭捷運去吧。",
-            ["怎麼去？", "搭什麼車？", "要坐計程車嗎？"],
-            "捷運",
-        ),
-        (
-            Dialect::PersianTehrani,
-            "با مترو بریم.",
-            ["چی کار کنیم؟", "چطوری بریم؟", "با ماشین بریم؟"],
-            "مترو",
-        ),
-        (
-            Dialect::PersianTajik,
-            "Бо метро меравем.",
-            ["Чӣ кор мекунем?", "Чӣ хел меравем?", "Бо мошин равем?"],
-            "метро",
-        ),
-    ] {
+    for (dialect, source, triggers, keyword) in TAGGING_CASES {
         server.reset().await;
         let mut reply = enrichment();
         reply["context_triggers"] = json!(triggers);
@@ -321,16 +370,7 @@ async fn ollama_tagging_request_preserves_target_and_input_script() {
         assert_eq!(result.context_triggers, triggers);
         assert_eq!(result.keywords, [keyword]);
         let body: Value = only_request(&server).await.body_json().unwrap();
-        let prompt = body["messages"][1]["content"].as_str().unwrap();
-        assert!(prompt.contains(source));
-        assert!(prompt.contains("Generate 3 distinct conversational turns"));
-        assert!(prompt.contains("would ELICIT this text as a response"));
-        assert!(prompt.contains("What did the OTHER person say immediately before this?"));
-        assert!(prompt.contains("Code Switching if common"));
-        assert!(prompt.contains("dialects of the same language"));
-        assert!(prompt.contains("Allow natural code-switching when the target dialect is present"));
-        assert!(prompt.contains("when the target is an English dialect"));
-        assert!(prompt.contains("preserve the source writing system and script variant"));
+        assert_tagging_prompt(body["messages"][1]["content"].as_str().unwrap(), source);
     }
 }
 
@@ -379,7 +419,10 @@ async fn openai_sends_configured_model_reasoning_and_submit_tool() {
         .iter()
         .any(|(name, values)| name.as_str() == "authorization"
             && values.as_str() == "Bearer corpus-key"));
-    let body: Value = request.body_json().unwrap();
+    assert_openai_body(&request.body_json().unwrap());
+}
+
+fn assert_openai_body(body: &Value) {
     assert_eq!(body["model"], "configured-tagger");
     assert_eq!(body["reasoning"]["effort"], "high");
     assert_eq!(body["max_output_tokens"], 4224);
@@ -415,7 +458,10 @@ async fn anthropic_sends_configured_model_and_submit_tool() {
         .headers
         .iter()
         .any(|(name, values)| name.as_str() == "x-api-key" && values.as_str() == "anthropic-key"));
-    let body: Value = request.body_json().unwrap();
+    assert_anthropic_body(&request.body_json().unwrap());
+}
+
+fn assert_anthropic_body(body: &Value) {
     assert_eq!(body["model"], "configured-tagger");
     assert_eq!(body["max_tokens"], 4096);
     assert!(body.get("reasoning").is_none());
@@ -428,6 +474,117 @@ async fn anthropic_sends_configured_model_and_submit_tool() {
     );
 }
 
+async fn provider_fixture(
+    driver: &str,
+    base_path: &str,
+) -> (MockServer, ResolvedChannel, LlmClient) {
+    let server = MockServer::start().await;
+    let channel = channel(driver, &format!("{}{base_path}", server.uri()), None);
+    let client = LlmClient::new(&channel, |_| {
+        assert_ne!(driver, "ollama");
+        Some("test-key".into())
+    })
+    .unwrap();
+    (server, channel, client)
+}
+
+type RequestParts<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
+
+fn ollama_parts(body: &Value) -> RequestParts<'_> {
+    let tool = &body["tools"][0]["function"];
+    (
+        &body["messages"][0]["content"],
+        &body["messages"][1]["content"],
+        tool,
+        &tool["parameters"],
+    )
+}
+
+fn openai_parts(body: &Value) -> RequestParts<'_> {
+    let tool = &body["tools"][0];
+    (
+        &body["instructions"],
+        &body["input"][0]["content"][0]["text"],
+        tool,
+        &tool["parameters"],
+    )
+}
+
+fn anthropic_parts(body: &Value) -> RequestParts<'_> {
+    let tool = &body["tools"][0];
+    (
+        &body["system"][0]["text"],
+        &body["messages"][0]["content"][0]["text"],
+        tool,
+        &tool["input_schema"],
+    )
+}
+
+fn request_parts(driver: ProviderDriver, body: &Value) -> RequestParts<'_> {
+    match driver {
+        ProviderDriver::Ollama => ollama_parts(body),
+        ProviderDriver::OpenAi => openai_parts(body),
+        ProviderDriver::Anthropic => anthropic_parts(body),
+    }
+}
+
+fn extraction_task(driver: ProviderDriver, body: &Value) -> (String, Value, Value) {
+    let (preamble, prompt, tool, schema) = request_parts(driver, body);
+    assert_eq!(tool["name"], "submit");
+    assert_eq!(
+        tool["description"],
+        "Submit the structured data you extracted from the provided text."
+    );
+    // Rig trims surrounding whitespace when lifting OpenAI Responses instructions.
+    let preamble = preamble.as_str().unwrap().trim();
+    assert!(preamble.contains("ALWAYS CALL THE `submit` function"));
+    assert!(prompt.as_str().unwrap().contains("An example chunk."));
+    (preamble.to_owned(), prompt.clone(), schema.clone())
+}
+
+async fn assert_unsafe_replies_are_filtered(
+    server: &MockServer,
+    client: &LlmClient,
+    name: &str,
+    driver: ProviderDriver,
+    endpoint: &str,
+) {
+    for field in ["is_safe", "is_target_dialect"] {
+        server.reset().await;
+        let mut reply = enrichment();
+        reply[field] = json!(false);
+        mock_reply(server, endpoint, provider_reply(driver, Some(reply))).await;
+        assert!(enrich(client).await.unwrap().is_none(), "{name} {field}");
+    }
+}
+
+async fn assert_invalid_submissions_fail(
+    server: &MockServer,
+    client: &LlmClient,
+    name: &str,
+    driver: ProviderDriver,
+    endpoint: &str,
+) {
+    let mut missing_field = enrichment();
+    missing_field.as_object_mut().unwrap().remove("is_safe");
+    let mut invalid_enum = enrichment();
+    invalid_enum["formality"] = json!("professional_casual");
+    for (submission, expected_error) in [
+        (Some(missing_field), "missing field"),
+        (Some(invalid_enum), "unknown variant"),
+        (None, "No data extracted"),
+    ] {
+        server.reset().await;
+        mock_reply(server, endpoint, provider_reply(driver, submission)).await;
+        let error = enrich(client).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains(expected_error),
+            "{name}: {error:#}"
+        );
+        only_request(server).await;
+    }
+}
+
 #[tokio::test]
 async fn all_providers_send_the_same_extraction_task_and_parse_submissions() {
     let mut expected_task = None;
@@ -436,103 +593,35 @@ async fn all_providers_send_the_same_extraction_task_and_parse_submissions() {
         ("openai", "/v1", "/v1/responses"),
         ("anthropic", "", "/v1/messages"),
     ] {
-        let server = MockServer::start().await;
-        let channel = channel(driver, &format!("{}{base_path}", server.uri()), None);
-        let client = LlmClient::new(&channel, |_| {
-            assert_ne!(driver, "ollama");
-            Some("test-key".into())
-        })
-        .unwrap();
-        mock_reply(
-            &server,
-            endpoint,
-            provider_reply(channel.driver, Some(enrichment())),
-        )
-        .await;
+        let (server, channel, client) = provider_fixture(driver, base_path).await;
+        let reply = provider_reply(channel.driver, Some(enrichment()));
+        mock_reply(&server, endpoint, reply).await;
 
         assert_enrichment(enrich(&client).await.unwrap().unwrap());
         let body: Value = only_request(&server).await.body_json().unwrap();
-        let (preamble, prompt, tool, schema) = match channel.driver {
-            ProviderDriver::Ollama => {
-                let tool = &body["tools"][0]["function"];
-                (
-                    &body["messages"][0]["content"],
-                    &body["messages"][1]["content"],
-                    tool,
-                    &tool["parameters"],
-                )
-            }
-            ProviderDriver::OpenAi => {
-                let tool = &body["tools"][0];
-                (
-                    &body["instructions"],
-                    &body["input"][0]["content"][0]["text"],
-                    tool,
-                    &tool["parameters"],
-                )
-            }
-            ProviderDriver::Anthropic => {
-                let tool = &body["tools"][0];
-                (
-                    &body["system"][0]["text"],
-                    &body["messages"][0]["content"][0]["text"],
-                    tool,
-                    &tool["input_schema"],
-                )
-            }
-        };
-        assert_eq!(tool["name"], "submit");
-        assert_eq!(
-            tool["description"],
-            "Submit the structured data you extracted from the provided text."
-        );
-        // Rig trims surrounding whitespace when lifting OpenAI Responses instructions.
-        let preamble = preamble.as_str().unwrap().trim();
-        assert!(preamble.contains("ALWAYS CALL THE `submit` function"));
-        assert!(prompt.as_str().unwrap().contains("An example chunk."));
-        let task = (preamble.to_owned(), prompt.clone(), schema.clone());
+        let task = extraction_task(channel.driver, &body);
         if let Some(expected) = &expected_task {
             assert_eq!(&task, expected, "{driver} extraction task");
         } else {
             expected_task = Some(task);
         }
 
-        for field in ["is_safe", "is_target_dialect"] {
-            server.reset().await;
-            let mut reply = enrichment();
-            reply[field] = json!(false);
-            mock_reply(
-                &server,
-                endpoint,
-                provider_reply(channel.driver, Some(reply)),
-            )
+        assert_unsafe_replies_are_filtered(&server, &client, driver, channel.driver, endpoint)
             .await;
-            assert!(enrich(&client).await.unwrap().is_none(), "{driver} {field}");
-        }
+        assert_invalid_submissions_fail(&server, &client, driver, channel.driver, endpoint).await;
+    }
+}
 
-        let mut missing_field = enrichment();
-        missing_field.as_object_mut().unwrap().remove("is_safe");
-        let mut invalid_enum = enrichment();
-        invalid_enum["formality"] = json!("professional_casual");
-        for (submission, expected_error) in [
-            (Some(missing_field), "missing field"),
-            (Some(invalid_enum), "unknown variant"),
-            (None, "No data extracted"),
-        ] {
-            server.reset().await;
-            mock_reply(
-                &server,
-                endpoint,
-                provider_reply(channel.driver, submission),
-            )
-            .await;
-            let error = enrich(&client).await.unwrap_err();
-            assert!(
-                format!("{error:#}").contains(expected_error),
-                "{driver}: {error:#}"
-            );
-            only_request(&server).await;
-        }
+fn dry_run_config<'a>(input_path: &'a str, output_path: &'a str) -> ProcessorConfig<'a> {
+    ProcessorConfig {
+        input_path,
+        output_path,
+        dialect: Dialect::EnglishGeneralAmerican,
+        chunk_size: 12,
+        overlap: 3,
+        max_chunks: None,
+        dry_run: true,
+        concurrency: NonZeroUsize::MIN,
     }
 }
 
@@ -546,21 +635,8 @@ async fn tagged_chunks_keep_complete_words_and_sentences() {
     let input = directory.path().join("input.txt");
     std::fs::write(&input, "One. Two! Three?\nGood. Are you set?").unwrap();
     let output = directory.path().join("output");
-    process_corpus(
-        ProcessorConfig {
-            input_path: input.to_str().unwrap(),
-            output_path: output.to_str().unwrap(),
-            dialect: Dialect::EnglishGeneralAmerican,
-            chunk_size: 12,
-            overlap: 3,
-            max_chunks: None,
-            dry_run: true,
-            concurrency: NonZeroUsize::MIN,
-        },
-        &channel,
-    )
-    .await
-    .unwrap();
+    let config = dry_run_config(input.to_str().unwrap(), output.to_str().unwrap());
+    process_corpus(config, &channel).await.unwrap();
 
     let requests = server.received_requests().await.unwrap();
     let expected = ["One. Two!", "Three?", "Good.", "Are you set?"];

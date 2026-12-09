@@ -7,7 +7,7 @@ mod qdrant;
 mod upload;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use dialect_coach_shared::config::ProviderDriver;
 use dialect_coach_shared::{Dialect, Language};
 use std::fs;
@@ -23,53 +23,68 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Args)]
+struct ProcessArgs {
+    /// Language to process
+    #[arg(short, long)]
+    language: String,
+
+    /// Dialect to process
+    #[arg(short, long)]
+    dialect: String,
+
+    /// Input corpus file or directory
+    #[arg(short, long)]
+    input: String,
+
+    /// Output directory for <dialect-id>_enriched.jsonl (overwritten on each nonempty normal run)
+    #[arg(short, long, default_value = "output")]
+    output: String,
+
+    /// Corpus processor YAML used to configure the corpus tagger (local.yaml beside it overrides it)
+    #[arg(long, default_value = "config/config.yaml")]
+    config: PathBuf,
+
+    /// Override the endpoint for the selected corpus provider
+    #[arg(long)]
+    llm_base_url: Option<String>,
+
+    /// Maximum chunk size in characters
+    #[arg(long, default_value = "512")]
+    chunk_size: usize,
+
+    #[arg(long, default_value = "50")]
+    overlap: usize,
+
+    /// Stop after processing this many chunks (useful for testing)
+    #[arg(long)]
+    max_chunks: Option<usize>,
+
+    /// Maximum simultaneous tagging requests (default: 1 for Ollama, 10 for hosted)
+    #[arg(long)]
+    concurrency: Option<NonZeroUsize>,
+
+    /// Dry run: enrich/filter but do NOT embed/save
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct UpdateArgs {
+    #[arg(short = 'f', long = "dialect-from")]
+    dialect_from: String,
+    #[arg(short = 't', long = "dialect-to")]
+    dialect_to: String,
+    #[arg(short = 'u', long = "url")]
+    url: Option<String>,
+    #[arg(short = 'k', long = "key")]
+    api_key: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Load corpus files and generate embeddings
-    Process {
-        /// Language to process
-        #[arg(short, long)]
-        language: String,
-
-        /// Dialect to process
-        #[arg(short, long)]
-        dialect: String,
-
-        /// Input corpus file or directory
-        #[arg(short, long)]
-        input: String,
-
-        /// Output directory for <dialect-id>_enriched.jsonl (overwritten on each nonempty normal run)
-        #[arg(short, long, default_value = "output")]
-        output: String,
-
-        /// Application YAML used to configure the corpus tagger
-        #[arg(long, default_value = "config.yaml")]
-        config: PathBuf,
-
-        /// Override the endpoint for the selected corpus provider
-        #[arg(long)]
-        llm_base_url: Option<String>,
-
-        /// Maximum chunk size in characters
-        #[arg(long, default_value = "512")]
-        chunk_size: usize,
-
-        #[arg(long, default_value = "50")]
-        overlap: usize,
-
-        /// Stop after processing this many chunks (useful for testing)
-        #[arg(long)]
-        max_chunks: Option<usize>,
-
-        /// Maximum simultaneous tagging requests (default: 1 for Ollama, 10 for hosted)
-        #[arg(long)]
-        concurrency: Option<NonZeroUsize>,
-
-        /// Dry run: enrich/filter but do NOT embed/save
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Process(ProcessArgs),
 
     Delete {
         #[arg(short, long)]
@@ -98,16 +113,7 @@ enum Commands {
     /// List available dialects
     List,
 
-    Update {
-        #[arg(short = 'f', long = "dialect-from")]
-        dialect_from: String,
-        #[arg(short = 't', long = "dialect-to")]
-        dialect_to: String,
-        #[arg(short = 'u', long = "url")]
-        url: Option<String>,
-        #[arg(short = 'k', long = "key")]
-        api_key: Option<String>,
-    },
+    Update(UpdateArgs),
 
     /// Check status of Qdrant collection and loaded dialects
     Status {
@@ -169,144 +175,151 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let cli = Cli::parse();
+    run(Cli::parse().command).await
+}
 
-    match cli.command {
-        Commands::Process {
-            language,
-            dialect,
-            input,
-            output,
-            config,
-            llm_base_url,
-            chunk_size,
-            overlap,
-            max_chunks,
-            concurrency,
-            dry_run,
-        } => {
-            let parsed_dialect = parse_dialect(&language, &dialect)?;
-
-            println!("Processing corpus:");
-            println!("  Language: {}", language);
-            println!("  Dialect: {}", dialect);
-            println!("  Input: {}", input);
-            println!("  Output: {}", output);
-            println!("  Chunk size: {}", chunk_size);
-            println!("  Overlap: {}", overlap);
-            if let Some(max) = max_chunks {
-                println!("  Max chunks: {}", max);
-            }
-            println!();
-
-            let channel = llm::load_corpus_channel(&config, llm_base_url.as_deref())?;
-            let concurrency = concurrency.unwrap_or_else(|| match channel.driver {
-                ProviderDriver::Ollama => NonZeroUsize::MIN,
-                ProviderDriver::OpenAi | ProviderDriver::Anthropic => {
-                    NonZeroUsize::new(10).unwrap()
-                }
-            });
-
-            // Process the corpus
-            processor::process_corpus(
-                processor::ProcessorConfig {
-                    input_path: &input,
-                    output_path: &output,
-                    dialect: parsed_dialect,
-                    chunk_size,
-                    overlap,
-                    max_chunks,
-                    dry_run,
-                    concurrency,
-                },
-                &channel,
-            )
-            .await?;
-
-            println!("\n✓ Processing completed successfully");
-        }
-        Commands::List => {
-            println!("Available languages and dialects:\n");
-
-            for lang in Language::all() {
-                println!("{} ({}):", lang.name(), language_id(lang));
-                for dialect in Dialect::all_dialects_for_language(lang) {
-                    println!("  - {} ({})", dialect.name(), dialect.id());
-                }
-                println!();
-            }
-        }
+async fn run(command: Commands) -> Result<()> {
+    match command {
+        Commands::Process(args) => run_process(args).await,
+        Commands::List => list_dialects(),
         Commands::Delete {
             dialect,
             url,
             api_key,
-        } => {
-            println!("Deleting points from Qdrant:");
-            println!("  Dialect: {}", dialect);
-            let qdrant = get_qdrant_service(url, api_key).await?;
-            qdrant.delete_points(&dialect).await?;
-        }
+        } => run_delete(dialect, url, api_key).await,
         Commands::Upload {
             input,
             url,
             api_key,
-        } => {
-            println!("Uploading documents to Qdrant (streaming):");
-            println!("  Input: {}\n", input);
-
-            let file = fs::File::open(&input)
-                .with_context(|| format!("Failed to open upload file {input}"))?;
-            let qdrant = get_qdrant_service(url, api_key).await?;
-            let uploaded = upload::upload_records(BufReader::new(file), &input, &qdrant).await?;
-            println!("Upload complete: {uploaded} uploaded");
-        }
-        Commands::Update {
-            url,
-            api_key,
-            dialect_from,
-            dialect_to,
-        } => {
-            println!("Retrieving points to update");
-            let qdrant = get_qdrant_service(url, api_key).await?;
-
-            qdrant.update_points(&dialect_from, &dialect_to).await?;
-        }
-        Commands::Status { url, api_key } => {
-            println!("🔍 Checking Qdrant Status");
-            println!("{}\n", "=".repeat(50));
-
-            // Connect to Qdrant
-            let qdrant = get_qdrant_service(url, api_key).await?;
-
-            // Get detailed status
-            qdrant.get_detailed_status().await?;
-        }
+        } => run_upload(input, url, api_key).await,
+        Commands::Update(args) => run_update(args).await,
+        Commands::Status { url, api_key } => run_status(url, api_key).await,
         Commands::ResetCollection {
             url,
             api_key,
             force,
-        } => {
-            let qdrant = get_qdrant_service(url, api_key).await?;
+        } => run_reset(url, api_key, force).await,
+    }
+}
 
-            if !force {
-                use std::io::Write;
-                print!("⚠️  WARNING: This will DELETE existing collection 'dialect_documents_v2'. Type 'yes' to confirm: ");
-                std::io::stdout().flush()?;
-                let mut input = String::new();
-                std::io::stdin().read_line(&mut input)?;
-                if input.trim() != "yes" {
-                    println!("Aborted.");
-                    return Ok(());
-                }
-            }
+fn print_process_header(args: &ProcessArgs) {
+    println!("Processing corpus:");
+    println!("  Language: {}", args.language);
+    println!("  Dialect: {}", args.dialect);
+    println!("  Input: {}", args.input);
+    println!("  Output: {}", args.output);
+    println!("  Chunk size: {}", args.chunk_size);
+    println!("  Overlap: {}", args.overlap);
+    if let Some(max) = args.max_chunks {
+        println!("  Max chunks: {}", max);
+    }
+    println!();
+}
 
-            qdrant.delete_collection().await?;
-            println!(
-                "✅ Collection reset. It will be re-created with correct schema on next upload."
-            );
+fn default_concurrency(driver: ProviderDriver) -> NonZeroUsize {
+    match driver {
+        ProviderDriver::Ollama => NonZeroUsize::MIN,
+        ProviderDriver::OpenAi | ProviderDriver::Anthropic => NonZeroUsize::new(10).unwrap(),
+    }
+}
+
+async fn run_process(args: ProcessArgs) -> Result<()> {
+    let dialect = parse_dialect(&args.language, &args.dialect)?;
+    print_process_header(&args);
+
+    let channel = llm::load_corpus_channel(&args.config, args.llm_base_url.as_deref())?;
+    let concurrency = args
+        .concurrency
+        .unwrap_or_else(|| default_concurrency(channel.driver));
+
+    let config = processor::ProcessorConfig {
+        input_path: &args.input,
+        output_path: &args.output,
+        dialect,
+        chunk_size: args.chunk_size,
+        overlap: args.overlap,
+        max_chunks: args.max_chunks,
+        dry_run: args.dry_run,
+        concurrency,
+    };
+    // Process the corpus
+    processor::process_corpus(config, &channel).await?;
+
+    println!("\n✓ Processing completed successfully");
+    Ok(())
+}
+
+fn list_dialects() -> Result<()> {
+    println!("Available languages and dialects:\n");
+
+    for lang in Language::all() {
+        println!("{} ({}):", lang.name(), language_id(lang));
+        for dialect in Dialect::all_dialects_for_language(lang) {
+            println!("  - {} ({})", dialect.name(), dialect.id());
         }
+        println!();
+    }
+    Ok(())
+}
+
+async fn run_delete(dialect: String, url: Option<String>, api_key: Option<String>) -> Result<()> {
+    println!("Deleting points from Qdrant:");
+    println!("  Dialect: {}", dialect);
+    let qdrant = get_qdrant_service(url, api_key).await?;
+    qdrant.delete_points(&dialect).await
+}
+
+async fn run_upload(input: String, url: Option<String>, api_key: Option<String>) -> Result<()> {
+    println!("Uploading documents to Qdrant (streaming):");
+    println!("  Input: {}\n", input);
+
+    let file =
+        fs::File::open(&input).with_context(|| format!("Failed to open upload file {input}"))?;
+    let qdrant = get_qdrant_service(url, api_key).await?;
+    let uploaded = upload::upload_records(BufReader::new(file), &input, &qdrant).await?;
+    println!("Upload complete: {uploaded} uploaded");
+    Ok(())
+}
+
+async fn run_update(args: UpdateArgs) -> Result<()> {
+    println!("Retrieving points to update");
+    let qdrant = get_qdrant_service(args.url, args.api_key).await?;
+
+    qdrant
+        .update_points(&args.dialect_from, &args.dialect_to)
+        .await
+}
+
+async fn run_status(url: Option<String>, api_key: Option<String>) -> Result<()> {
+    println!("🔍 Checking Qdrant Status");
+    println!("{}\n", "=".repeat(50));
+
+    // Connect to Qdrant
+    let qdrant = get_qdrant_service(url, api_key).await?;
+
+    // Get detailed status
+    qdrant.get_detailed_status().await
+}
+
+fn confirm_reset() -> Result<bool> {
+    use std::io::Write;
+    print!("⚠️  WARNING: This will DELETE existing collection 'dialect_documents_v2'. Type 'yes' to confirm: ");
+    std::io::stdout().flush()?;
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    Ok(input.trim() == "yes")
+}
+
+async fn run_reset(url: Option<String>, api_key: Option<String>, force: bool) -> Result<()> {
+    let qdrant = get_qdrant_service(url, api_key).await?;
+
+    if !force && !confirm_reset()? {
+        println!("Aborted.");
+        return Ok(());
     }
 
+    qdrant.delete_collection().await?;
+    println!("✅ Collection reset. It will be re-created with correct schema on next upload.");
     Ok(())
 }
 
@@ -319,17 +332,20 @@ fn language_id(language: Language) -> String {
     id
 }
 
+fn parse_language(requested_language: &str) -> Result<Language> {
+    serde_json::from_value::<Language>(serde_json::Value::String(requested_language.into()))
+        .map_err(|_| {
+            let valid = Language::all()
+                .into_iter()
+                .map(language_id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::anyhow!("Invalid language '{requested_language}'. Valid languages: {valid}")
+        })
+}
+
 fn parse_dialect(requested_language: &str, dialect_id: &str) -> Result<Dialect> {
-    let language =
-        serde_json::from_value::<Language>(serde_json::Value::String(requested_language.into()))
-            .map_err(|_| {
-                let valid = Language::all()
-                    .into_iter()
-                    .map(language_id)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                anyhow::anyhow!("Invalid language '{requested_language}'. Valid languages: {valid}")
-            })?;
+    let language = parse_language(requested_language)?;
     let dialect = Dialect::from_id(dialect_id);
     if let Some(dialect) = dialect.filter(|dialect| dialect.language() == language) {
         return Ok(dialect);
@@ -393,15 +409,13 @@ mod tests {
                     "example.txt",
                 ])
                 .unwrap();
-                let Commands::Process {
-                    language,
-                    dialect: dialect_id,
-                    ..
-                } = cli.command
-                else {
+                let Commands::Process(args) = cli.command else {
                     panic!("Expected process command");
                 };
-                assert_eq!(parse_dialect(&language, &dialect_id).unwrap(), dialect);
+                assert_eq!(
+                    parse_dialect(&args.language, &args.dialect).unwrap(),
+                    dialect
+                );
             }
         }
     }

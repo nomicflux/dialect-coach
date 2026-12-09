@@ -97,6 +97,18 @@ pub trait CompletionAgent: Send + Sync {
     }
 }
 
+fn ollama_output_schema(format: &CompletionFormat) -> Option<schemars::Schema> {
+    match format {
+        CompletionFormat::Text => None,
+        CompletionFormat::Json => Some(schemars::json_schema!({
+            "type": "object", "additionalProperties": true
+        })),
+        CompletionFormat::JsonSchema(schema) | CompletionFormat::Structured(schema) => {
+            Some(schema.clone())
+        }
+    }
+}
+
 fn rig_request(
     preamble: Option<String>,
     chat_history: OneOrMany<RigMessage>,
@@ -179,7 +191,7 @@ impl<M: CompletionModel> UnifiedCompletionAgent<M> {
         }
     }
 
-    fn build_completion_request(&self, request: &CompletionRequest<'_>) -> RigCompletionRequest {
+    fn chat_history(&self, request: &CompletionRequest<'_>) -> Vec<RigMessage> {
         let mut chat_history = request.history.to_vec();
         if matches!(
             request.format,
@@ -189,24 +201,19 @@ impl<M: CompletionModel> UnifiedCompletionAgent<M> {
             chat_history.push(RigMessage::assistant("{"));
         }
         chat_history.push(RigMessage::user(request.prompt));
+        chat_history
+    }
 
+    fn build_completion_request(&self, request: &CompletionRequest<'_>) -> RigCompletionRequest {
         let mut rig_request = rig_request(
             Some(request.preamble.to_string()),
-            OneOrMany::many(chat_history).expect("chat_history should not be empty"),
+            OneOrMany::many(self.chat_history(request)).expect("chat_history should not be empty"),
             request.max_tokens,
             Some(request.temperature),
         );
 
         if self.provider_name == OLLAMA_PROVIDER {
-            rig_request.output_schema = match &request.format {
-                CompletionFormat::Text => None,
-                CompletionFormat::Json => Some(schemars::json_schema!({
-                    "type": "object", "additionalProperties": true
-                })),
-                CompletionFormat::JsonSchema(schema) | CompletionFormat::Structured(schema) => {
-                    Some(schema.clone())
-                }
-            };
+            rig_request.output_schema = ollama_output_schema(&request.format);
         }
 
         if let Some(reasoning) = &self.reasoning {
@@ -356,54 +363,72 @@ impl CompletionAgentFactory {
         http_client: H,
         api: CompletionApi,
     ) -> Result<Arc<dyn CompletionAgent>> {
-        let agent: Arc<dyn CompletionAgent> = match channel.driver {
-            ProviderDriver::Anthropic => {
-                let client = AnthropicClient::builder()
-                    .api_key(api_key.context("Anthropic API key is required")?)
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                Arc::new(UnifiedCompletionAgent::new(
-                    client.completion_model(&channel.model),
-                    channel,
-                    ANTHROPIC_PROVIDER,
-                ))
-            }
-            ProviderDriver::OpenAi => {
-                let client = OpenAIClient::builder()
-                    .api_key(api_key.context("OpenAI API key is required")?)
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                if api == CompletionApi::Ocr {
-                    Arc::new(UnifiedCompletionAgent::new(
-                        client.completions_api().completion_model(&channel.model),
-                        channel,
-                        OPENAI_PROVIDER,
-                    ))
-                } else {
-                    Arc::new(UnifiedCompletionAgent::new(
-                        client.completion_model(&channel.model),
-                        channel,
-                        OPENAI_PROVIDER,
-                    ))
-                }
-            }
-            ProviderDriver::Ollama => {
-                let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
-                let client = ollama::Client::builder()
-                    .api_key(api_key)
-                    .base_url(&channel.base_url)
-                    .http_client(http_client)
-                    .build()?;
-                Arc::new(UnifiedCompletionAgent::new(
-                    client.completion_model(&channel.model),
-                    channel,
-                    OLLAMA_PROVIDER,
-                ))
-            }
-        };
-        Ok(agent)
+        match channel.driver {
+            ProviderDriver::Anthropic => Self::build_anthropic(channel, api_key, http_client),
+            ProviderDriver::OpenAi => Self::build_openai(channel, api_key, http_client, api),
+            ProviderDriver::Ollama => Self::build_ollama(channel, api_key, http_client),
+        }
+    }
+
+    fn build_anthropic<H: HttpClientExt + Clone + Default + std::fmt::Debug + 'static>(
+        channel: &ResolvedChannel,
+        api_key: Option<&str>,
+        http_client: H,
+    ) -> Result<Arc<dyn CompletionAgent>> {
+        let client = AnthropicClient::builder()
+            .api_key(api_key.context("Anthropic API key is required")?)
+            .base_url(&channel.base_url)
+            .http_client(http_client)
+            .build()?;
+        Ok(Arc::new(UnifiedCompletionAgent::new(
+            client.completion_model(&channel.model),
+            channel,
+            ANTHROPIC_PROVIDER,
+        )))
+    }
+
+    fn build_openai<H: HttpClientExt + Clone + Default + std::fmt::Debug + 'static>(
+        channel: &ResolvedChannel,
+        api_key: Option<&str>,
+        http_client: H,
+        api: CompletionApi,
+    ) -> Result<Arc<dyn CompletionAgent>> {
+        let client = OpenAIClient::builder()
+            .api_key(api_key.context("OpenAI API key is required")?)
+            .base_url(&channel.base_url)
+            .http_client(http_client)
+            .build()?;
+        if api == CompletionApi::Ocr {
+            Ok(Arc::new(UnifiedCompletionAgent::new(
+                client.completions_api().completion_model(&channel.model),
+                channel,
+                OPENAI_PROVIDER,
+            )))
+        } else {
+            Ok(Arc::new(UnifiedCompletionAgent::new(
+                client.completion_model(&channel.model),
+                channel,
+                OPENAI_PROVIDER,
+            )))
+        }
+    }
+
+    fn build_ollama<H: HttpClientExt + Clone + Default + std::fmt::Debug + 'static>(
+        channel: &ResolvedChannel,
+        api_key: Option<&str>,
+        http_client: H,
+    ) -> Result<Arc<dyn CompletionAgent>> {
+        let api_key = api_key.map_or_else(|| Nothing.into(), ollama::OllamaApiKey::from);
+        let client = ollama::Client::builder()
+            .api_key(api_key)
+            .base_url(&channel.base_url)
+            .http_client(http_client)
+            .build()?;
+        Ok(Arc::new(UnifiedCompletionAgent::new(
+            client.completion_model(&channel.model),
+            channel,
+            OLLAMA_PROVIDER,
+        )))
     }
 }
 
@@ -488,20 +513,66 @@ mod tests {
         .to_string()
     }
 
-    #[tokio::test]
-    async fn ollama_native_request_preserves_model_limits_and_authentication() {
+    fn agent_for(
+        channel: &ResolvedChannel,
+        key: Option<&str>,
+        http: &RecordingHttpClient,
+        api: CompletionApi,
+    ) -> Arc<dyn CompletionAgent> {
+        let client = RecordingPostClient(http.clone());
+        CompletionAgentFactory::build_with_client(channel, key, client, api).unwrap()
+    }
+
+    fn recorded(http: &RecordingHttpClient) -> (String, Value) {
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        let body = serde_json::from_slice(&requests[0].body).unwrap();
+        (requests[0].uri.to_string(), body)
+    }
+
+    fn ollama_channel(think: Option<bool>) -> ResolvedChannel {
         let settings = r#"
     driver: ollama
     base_url: http://ollama.test:11434
     model: custom-local:42
 "#;
+        let extra = think.map_or(String::new(), |think| {
+            format!("    api_key_env: TEST_OLLAMA_KEY\n    think: {think}\n")
+        });
+        resolved_channel(&format!("{settings}{extra}"))
+    }
+
+    fn assert_ollama_usage(usage: &[dialect_coach_shared::AgentUsage]) {
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].input_tokens, 13);
+        assert_eq!(usage[0].output_tokens, 9);
+        assert!(!usage[0].is_estimate);
+        assert_eq!(usage[0].provider, OLLAMA_PROVIDER);
+        assert_eq!(usage[0].model, "custom-local:42");
+    }
+
+    fn assert_ollama_wire(
+        http: &RecordingHttpClient,
+        credential: Option<&str>,
+        think: Option<bool>,
+    ) {
+        let (uri, json) = recorded(http);
+        assert_eq!(uri, "http://ollama.test:11434/api/chat");
+        let authorization = http.requests()[0].headers.get("authorization").cloned();
+        assert_eq!(
+            authorization.map(|header| header.to_str().unwrap().to_owned()),
+            credential.map(|key| format!("Bearer {key}"))
+        );
+        assert_eq!(json["model"], "custom-local:42");
+        assert_eq!(json["options"]["temperature"], 0.7);
+        assert_eq!(json["options"]["num_predict"], 256);
+        assert_eq!(json.get("think").and_then(Value::as_bool), think);
+    }
+
+    #[tokio::test]
+    async fn ollama_native_request_preserves_model_limits_and_authentication() {
         for (credential, think) in [(None, None), (Some("test-local-key"), Some(false))] {
-            let settings = if let Some(think) = think {
-                format!("{settings}    api_key_env: TEST_OLLAMA_KEY\n    think: {think}\n")
-            } else {
-                settings.into()
-            };
-            let channel = resolved_channel(&settings);
+            let channel = ollama_channel(think);
             let key = channel
                 .api_key(|name| {
                     assert_eq!(name, "TEST_OLLAMA_KEY");
@@ -509,36 +580,12 @@ mod tests {
                 })
                 .unwrap();
             let http = RecordingHttpClient::new(ollama_reply("Hello there"));
-            let agent = CompletionAgentFactory::build_with_client(
-                &channel,
-                key.as_deref(),
-                RecordingPostClient(http.clone()),
-                CompletionApi::Standard,
-            )
-            .unwrap();
+            let agent = agent_for(&channel, key.as_deref(), &http, CompletionApi::Standard);
 
             let (text, usage) = retry_completion_call(agent.as_ref(), &request(256), 1).await;
             assert_eq!(text.unwrap(), "Hello there");
-            assert_eq!(usage.len(), 1);
-            assert_eq!(usage[0].input_tokens, 13);
-            assert_eq!(usage[0].output_tokens, 9);
-            assert!(!usage[0].is_estimate);
-            assert_eq!(usage[0].provider, OLLAMA_PROVIDER);
-            assert_eq!(usage[0].model, "custom-local:42");
-
-            let requests = http.requests();
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].uri, "http://ollama.test:11434/api/chat");
-            let authorization = requests[0].headers.get("authorization");
-            assert_eq!(
-                authorization.map(|header| header.to_str().unwrap().to_owned()),
-                credential.map(|key| format!("Bearer {key}"))
-            );
-            let json: Value = serde_json::from_slice(&requests[0].body).unwrap();
-            assert_eq!(json["model"], "custom-local:42");
-            assert_eq!(json["options"]["temperature"], 0.7);
-            assert_eq!(json["options"]["num_predict"], 256);
-            assert_eq!(json.get("think").and_then(Value::as_bool), think);
+            assert_ollama_usage(&usage);
+            assert_ollama_wire(&http, credential, think);
 
             // The fixture still includes a reasoning block, so this exercises
             // the application's missing-text handling after Rig parses the reply.
@@ -550,6 +597,19 @@ mod tests {
         }
     }
 
+    fn anthropic_text_reply() -> String {
+        json!({
+            "id": "msg_test",
+            "type": "message",
+            "model": "claude-haiku-4-5",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Hello"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 3, "output_tokens": 1}
+        })
+        .to_string()
+    }
+
     #[tokio::test]
     async fn anthropic_wire_request_preserves_model_and_temperature() {
         let channel = resolved_channel(
@@ -559,88 +619,85 @@ mod tests {
     model: claude-haiku-4-5
 "#,
         );
-        let http = RecordingHttpClient::new(
-            json!({
-                "id": "msg_test",
-                "type": "message",
-                "model": "claude-haiku-4-5",
-                "role": "assistant",
-                "content": [{"type": "text", "text": "Hello"}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 3, "output_tokens": 1}
-            })
-            .to_string(),
-        );
-        let agent = CompletionAgentFactory::build_with_client(
-            &channel,
-            Some("test-key"),
-            RecordingPostClient(http.clone()),
-            CompletionApi::Standard,
-        )
-        .unwrap();
+        let http = RecordingHttpClient::new(anthropic_text_reply());
+        let agent = agent_for(&channel, Some("test-key"), &http, CompletionApi::Standard);
         assert_eq!(agent.completion(&request(256)).await.unwrap().text, "Hello");
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].uri, "https://anthropic.test/v1/messages");
-        let json: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let (uri, json) = recorded(&http);
+        assert_eq!(uri, "https://anthropic.test/v1/messages");
         assert_eq!(json["model"], "claude-haiku-4-5");
         assert_eq!(json["temperature"], 0.7);
         assert_eq!(json["max_tokens"], 256);
     }
 
-    #[tokio::test]
-    async fn openai_wire_request_preserves_reasoning_effort_and_output_allowance() {
-        for effort in ["low", "none"] {
-            let channel = resolved_channel(&format!(
-                r#"
+    fn openai_reasoning_channel(effort: &str) -> ResolvedChannel {
+        resolved_channel(&format!(
+            r#"
     driver: openai
     base_url: https://openai.test/v1
     model: gpt-5.4
     reasoning_budget: 512
     reasoning_effort: {effort}
 "#
-            ));
-            let http = RecordingHttpClient::new(
-                json!({
-                    "id": "resp_test",
-                    "object": "response",
-                    "created_at": 0,
-                    "status": "completed",
-                    "model": "gpt-5.4",
-                    "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
-                    "output": [{
-                        "type": "message",
-                        "id": "msg_test",
-                        "status": "completed",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "annotations": [], "text": "Hello"}]
-                    }],
-                    "tools": []
-                })
-                .to_string(),
-            );
-            let agent = CompletionAgentFactory::build_with_client(
-                &channel,
-                Some("test-key"),
-                RecordingPostClient(http.clone()),
-                CompletionApi::Standard,
-            )
-            .unwrap();
+        ))
+    }
+
+    fn openai_text_reply() -> String {
+        json!({
+            "id": "resp_test",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "gpt-5.4",
+            "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+            "output": [{
+                "type": "message",
+                "id": "msg_test",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "annotations": [], "text": "Hello"}]
+            }],
+            "tools": []
+        })
+        .to_string()
+    }
+
+    fn assert_openai_body(json: &Value, request: &CompletionRequest<'_>, effort: &str) {
+        assert_eq!(json["reasoning"]["effort"], effort);
+        assert_eq!(json["max_output_tokens"], 2560);
+        assert_eq!(json["model"], "gpt-5.4");
+        assert_eq!(json["instructions"], request.preamble);
+        assert_eq!(json["input"].as_array().unwrap().len(), 1);
+        assert_eq!(json["input"][0]["content"][0]["text"], request.prompt);
+        assert!(json.get("temperature").is_none());
+    }
+
+    #[tokio::test]
+    async fn openai_wire_request_preserves_reasoning_effort_and_output_allowance() {
+        for effort in ["low", "none"] {
+            let channel = openai_reasoning_channel(effort);
+            let http = RecordingHttpClient::new(openai_text_reply());
+            let agent = agent_for(&channel, Some("test-key"), &http, CompletionApi::Standard);
             let mut request = request(2048);
             request.format = CompletionFormat::Json;
             assert_eq!(agent.completion(&request).await.unwrap().text, "Hello");
-            let requests = http.requests();
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].uri, "https://openai.test/v1/responses");
-            let json: Value = serde_json::from_slice(&requests[0].body).unwrap();
-            assert_eq!(json["reasoning"]["effort"], effort);
-            assert_eq!(json["max_output_tokens"], 2560);
-            assert_eq!(json["model"], "gpt-5.4");
-            assert_eq!(json["instructions"], request.preamble);
-            assert_eq!(json["input"].as_array().unwrap().len(), 1);
-            assert_eq!(json["input"][0]["content"][0]["text"], request.prompt);
-            assert!(json.get("temperature").is_none());
+            let (uri, json) = recorded(&http);
+            assert_eq!(uri, "https://openai.test/v1/responses");
+            assert_openai_body(&json, &request, effort);
         }
+    }
+
+    fn openai_keyword_reply(model: &str) -> String {
+        json!({
+            "id": "resp_test", "object": "response", "created_at": 0,
+            "status": "completed", "model": model, "tools": [],
+            "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+            "output": [{
+                "type": "function_call", "id": "fc_test", "call_id": "call_test",
+                "name": "submit", "status": "completed",
+                "arguments": r#"{"keywords":["bicycle"]}"#
+            }]
+        })
+        .to_string()
     }
 
     #[tokio::test]
@@ -653,42 +710,29 @@ mod tests {
     reasoning_effort: minimal
 "#,
         );
-        let http = RecordingHttpClient::new(
-            json!({
-                "id": "resp_test", "object": "response", "created_at": 0,
-                "status": "completed", "model": channel.model, "tools": [],
-                "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
-                "output": [{
-                    "type": "function_call", "id": "fc_test", "call_id": "call_test",
-                    "name": "submit", "status": "completed",
-                    "arguments": r#"{"keywords":["bicycle"]}"#
-                }]
-            })
-            .to_string(),
-        );
-        let agent = CompletionAgentFactory::build_with_client(
-            &channel,
-            Some("test-key"),
-            RecordingPostClient(http.clone()),
-            CompletionApi::Standard,
-        )
-        .unwrap();
+        let http = RecordingHttpClient::new(openai_keyword_reply(&channel.model));
+        let agent = agent_for(&channel, Some("test-key"), &http, CompletionApi::Standard);
 
-        assert_eq!(
-            agent
-                .extract_keywords("Find a bicycle")
-                .await
-                .unwrap()
-                .keywords,
-            ["bicycle"]
-        );
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let extracted = agent.extract_keywords("Find a bicycle").await.unwrap();
+        assert_eq!(extracted.keywords, ["bicycle"]);
+        let (_, body) = recorded(&http);
         assert_eq!(body["model"], channel.model);
         assert_eq!(body["reasoning"]["effort"], "minimal");
         assert_eq!(body["tool_choice"], "required");
         assert_eq!(body["tools"][0]["name"], "submit");
+    }
+
+    fn anthropic_keyword_reply(model: &str) -> String {
+        json!({
+            "id": "msg_test", "type": "message", "model": model,
+            "role": "assistant", "stop_reason": "tool_use",
+            "content": [{
+                "type": "tool_use", "id": "tool_test", "name": "submit",
+                "input": {"keywords": ["bicycle"]}
+            }],
+            "usage": {"input_tokens": 3, "output_tokens": 1}
+        })
+        .to_string()
     }
 
     #[tokio::test]
@@ -700,77 +744,33 @@ mod tests {
     model: configured-keyword-model
 "#,
         );
-        let http = RecordingHttpClient::new(
-            json!({
-                "id": "msg_test", "type": "message", "model": channel.model,
-                "role": "assistant", "stop_reason": "tool_use",
-                "content": [{
-                    "type": "tool_use", "id": "tool_test", "name": "submit",
-                    "input": {"keywords": ["bicycle"]}
-                }],
-                "usage": {"input_tokens": 3, "output_tokens": 1}
-            })
-            .to_string(),
-        );
-        let agent = CompletionAgentFactory::build_with_client(
-            &channel,
-            Some("test-key"),
-            RecordingPostClient(http.clone()),
-            CompletionApi::Standard,
-        )
-        .unwrap();
+        let http = RecordingHttpClient::new(anthropic_keyword_reply(&channel.model));
+        let agent = agent_for(&channel, Some("test-key"), &http, CompletionApi::Standard);
 
         let extracted = agent.extract_keywords("Find a bicycle").await.unwrap();
         assert_eq!(extracted.keywords, ["bicycle"]);
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let (_, body) = recorded(&http);
         assert_eq!(body["model"], channel.model);
         assert_eq!(body["max_tokens"], KEYWORD_OUTPUT_TOKENS);
         assert_eq!(body["tool_choice"]["type"], "any");
         assert_eq!(body["tools"][0]["name"], "submit");
     }
 
-    #[tokio::test]
-    async fn openai_ocr_uses_chat_completions_with_the_original_allowance() {
-        let channel = resolved_channel(
-            r#"
-    driver: openai
-    base_url: https://openai.test/v1
-    model: configured-vision-model
-    reasoning_budget: 512
-"#,
-        );
-        let http = RecordingHttpClient::new(
-            json!({
-                "id": "chatcmpl_test", "object": "chat.completion",
-                "created": 0, "model": channel.model,
-                "choices": [{
-                    "index": 0, "finish_reason": "stop",
-                    "message": {"role": "assistant", "content": "Page text"}
-                }],
-                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
-            })
-            .to_string(),
-        );
-        let agent = CompletionAgentFactory::build_with_client(
-            &channel,
-            Some("test-key"),
-            RecordingPostClient(http.clone()),
-            CompletionApi::Ocr,
-        )
-        .unwrap();
+    fn chat_completion_reply(model: &str) -> String {
+        json!({
+            "id": "chatcmpl_test", "object": "chat.completion",
+            "created": 0, "model": model,
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "Page text"}
+            }],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        })
+        .to_string()
+    }
 
-        let response = agent
-            .complete_images("Transcribe", &[vec![1], vec![2]], 4096)
-            .await
-            .unwrap();
-        assert_eq!(response.text, "Page text");
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].uri, "https://openai.test/v1/chat/completions");
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body["model"], channel.model);
+    fn assert_ocr_body(body: &Value, model: &str) {
+        assert_eq!(body["model"], model);
         assert_eq!(body["max_tokens"], 4096);
         assert!(body["temperature"].is_null());
         assert!(body["reasoning"].is_null());
@@ -784,5 +784,26 @@ mod tests {
             content[2]["image_url"]["url"],
             "data:image/jpeg;base64,Ag=="
         );
+    }
+
+    #[tokio::test]
+    async fn openai_ocr_uses_chat_completions_with_the_original_allowance() {
+        let channel = resolved_channel(
+            r#"
+    driver: openai
+    base_url: https://openai.test/v1
+    model: configured-vision-model
+    reasoning_budget: 512
+"#,
+        );
+        let http = RecordingHttpClient::new(chat_completion_reply(&channel.model));
+        let agent = agent_for(&channel, Some("test-key"), &http, CompletionApi::Ocr);
+
+        let images = [vec![1], vec![2]];
+        let response = agent.complete_images("Transcribe", &images, 4096).await;
+        assert_eq!(response.unwrap().text, "Page text");
+        let (uri, body) = recorded(&http);
+        assert_eq!(uri, "https://openai.test/v1/chat/completions");
+        assert_ocr_body(&body, &channel.model);
     }
 }
