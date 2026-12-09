@@ -1,14 +1,17 @@
 use super::ruby_text::render_text_with_ruby;
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::models::{
     ArabicScript, ChineseCharacters, Dialect, LanguageOption, Message, PersianScript, ThaiScript,
 };
+use std::rc::Rc;
 use uuid::Uuid;
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]
 pub struct MessageBubbleProps {
     pub message: Message,
+    pub voices: Rc<TtsVoices>,
     pub is_own_message: bool,
     #[prop_or_default]
     pub on_replay: Option<Callback<Message>>,
@@ -38,10 +41,14 @@ fn render_delete_button(on_delete: &Option<Callback<Uuid>>, msg_id: Uuid) -> Htm
     }
 }
 
-fn render_replay_button(on_replay: &Option<Callback<Message>>, msg: &Message) -> Html {
+fn render_replay_button(
+    on_replay: &Option<Callback<Message>>,
+    msg: &Message,
+    voices: &TtsVoices,
+) -> Html {
     if let Some(callback) = on_replay {
         let dialect = msg.metadata.dialect;
-        if !dialect_features(dialect).has_tts() {
+        if !dialect_features(dialect, voices).has_tts() {
             return html! {};
         }
         let cb = callback.clone();
@@ -138,7 +145,7 @@ fn render_bot_header(props: &MessageBubbleProps) -> Html {
     if props.is_own_message {
         return html! {};
     }
-    html! { <div class="message-header">{render_replay_button(&props.on_replay, &props.message)}</div> }
+    html! { <div class="message-header">{render_replay_button(&props.on_replay, &props.message, &props.voices)}</div> }
 }
 
 fn render_bubble(props: &MessageBubbleProps, bubble_class: &str) -> Html {

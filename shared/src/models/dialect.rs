@@ -1,5 +1,6 @@
 use super::Language;
-use super::{Gender, TTSProviderType, TTSVoice};
+use super::{TTSProviderType, TTSVoice};
+use crate::config::{ConfiguredVoice, DialectVoices, TtsVoices};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -462,12 +463,6 @@ pub struct DialectWithFeatures {
     pub feedback: Feedback,
 }
 
-impl From<Dialect> for DialectWithFeatures {
-    fn from(dialect: Dialect) -> Self {
-        dialect_features(dialect)
-    }
-}
-
 impl DialectWithFeatures {
     /// Check if this dialect has TTS support (at least one TTS voice available)
     pub fn has_tts(&self) -> bool {
@@ -475,130 +470,45 @@ impl DialectWithFeatures {
     }
 }
 
-fn build_voice_map(
-    elevenlabs: Option<(&str, Gender)>,
-    azure: Option<(&str, Gender)>,
+fn tts_voice(provider: TTSProviderType, voice: Option<&ConfiguredVoice>) -> Option<TTSVoice> {
+    voice.map(|voice| TTSVoice {
+        provider,
+        voice_name: voice.name.clone(),
+        gender: voice.gender,
+    })
+}
+
+fn get_tts_voices(
+    dialect: Dialect,
+    voices: &TtsVoices,
 ) -> HashMap<TTSProviderType, Option<TTSVoice>> {
-    let mut voices = HashMap::new();
-    voices.insert(
-        TTSProviderType::ElevenLabs,
-        elevenlabs.map(|(name, gender)| TTSVoice {
-            provider: TTSProviderType::ElevenLabs,
-            voice_name: name.to_string(),
-            gender,
-        }),
-    );
-    voices.insert(
-        TTSProviderType::Azure,
-        azure.map(|(name, gender)| TTSVoice {
-            provider: TTSProviderType::Azure,
-            voice_name: name.to_string(),
-            gender,
-        }),
-    );
-    voices
+    let DialectVoices { elevenlabs, azure } = voices.get(&dialect).cloned().unwrap_or_default();
+    HashMap::from([
+        (
+            TTSProviderType::ElevenLabs,
+            tts_voice(TTSProviderType::ElevenLabs, elevenlabs.as_ref()),
+        ),
+        (
+            TTSProviderType::Azure,
+            tts_voice(TTSProviderType::Azure, azure.as_ref()),
+        ),
+    ])
 }
 
-type VoiceIds = (
-    Option<(&'static str, Gender)>,
-    Option<(&'static str, Gender)>,
-);
-
-fn get_tts_voices(dialect: Dialect) -> HashMap<TTSProviderType, Option<TTSVoice>> {
-    let (elevenlabs, azure) = spanish_voice_ids(dialect)
-        .or_else(|| arabic_voice_ids(dialect))
-        .or_else(|| french_japanese_voice_ids(dialect))
-        .or_else(|| english_voice_ids(dialect))
-        .unwrap_or((None, None));
-    build_voice_map(elevenlabs, azure)
-}
-
-fn spanish_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
-    use Gender::FemalePresenting as F;
-    use Gender::MalePresenting as M;
-
-    match dialect {
-        Dialect::SpanishMexican => Some((Some(("hHjbwzYZW17oh0p05AKv", F)), None)),
-        Dialect::SpanishArgentinian => Some((
-            Some(("XmoCtjPCefjeLDu0eMSl", M)),
-            Some(("es-AR-ElenaNeural", F)),
-        )),
-        Dialect::SpanishCuban => Some((
-            Some(("1hB7zCGWj11SeMuBseeI", M)),
-            Some(("es-CU-BelkysNeural", F)),
-        )),
-        Dialect::SpanishColombian => Some((
-            Some(("86V9x9hrQds83qf7zaGn", F)),
-            Some(("es-CO-SalomeNeural", F)),
-        )),
-        Dialect::SpanishAndalusian => Some((None, None)),
-        _ => None,
-    }
-}
-
-fn arabic_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
-    use Gender::FemalePresenting as F;
-    use Gender::MalePresenting as M;
-
-    match dialect {
-        Dialect::ArabicEgyptian => Some((
-            Some(("LXrTqFIgiubkrMkwvOUr", M)),
-            Some(("ar-EG-SalmaNeural", F)),
-        )),
-        Dialect::ArabicLevantine => Some((
-            Some(("4wf10lgibMnboGJGCLrP", F)),
-            Some(("ar-LB-LaylaNeural", F)),
-        )),
-        Dialect::ArabicGulf => Some((None, Some(("ar-SA-ZariyahNeural", F)))),
-        Dialect::ArabicMSA => Some((None, None)),
-        _ => None,
-    }
-}
-
-fn french_japanese_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
-    use Gender::FemalePresenting as F;
-    use Gender::MalePresenting as M;
-
-    match dialect {
-        Dialect::FrenchQuebecois => Some((
-            Some(("j9RedbMRSNQ74PyikQwD", F)),
-            Some(("fr-CA-SylvieNeural", F)),
-        )),
-        Dialect::FrenchAfrican => Some((Some(("FgHDn7bpgpKqz7QttoyC", M)), None)),
-        Dialect::JapaneseTokyo => Some((Some(("Mv8AjrYZCBkdsmDHNwcB", M)), None)),
-        Dialect::JapaneseKansai => Some((Some(("nHEVPT3LS1V37bXZNr82", M)), None)),
-        Dialect::JapaneseTohoku => Some((None, None)),
-        Dialect::JapaneseKyushu => Some((None, None)),
-        Dialect::JapaneseHokkaido => Some((None, None)),
-        _ => None,
-    }
-}
-
-fn english_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
-    match dialect {
-        Dialect::EnglishGeneralAmerican => Some((None, None)),
-        Dialect::EnglishRP => Some((None, None)),
-        Dialect::EnglishAustralian => Some((None, None)),
-        Dialect::EnglishIrish => Some((None, None)),
-        Dialect::EnglishScottish => Some((None, None)),
-        Dialect::EnglishSouthAfrican => Some((None, None)),
-        _ => None,
-    }
-}
-
-fn get_is_experimental(dialect: Dialect) -> bool {
+/// Whether a dialect is experimental, which needs no voices.
+pub fn is_experimental(dialect: Dialect) -> bool {
     !matches!(
         dialect,
         Dialect::SpanishArgentinian | Dialect::ArabicLevantine
     )
 }
 
-/// Get feature availability for a dialect
-pub fn dialect_features(dialect: Dialect) -> DialectWithFeatures {
+/// Get feature availability for a dialect, with the voices the configuration gives it
+pub fn dialect_features(dialect: Dialect, voices: &TtsVoices) -> DialectWithFeatures {
     DialectWithFeatures {
         dialect,
-        tts_voices: get_tts_voices(dialect),
-        is_experimental: get_is_experimental(dialect),
+        tts_voices: get_tts_voices(dialect, voices),
+        is_experimental: is_experimental(dialect),
         feedback: Feedback::default(),
     }
 }
@@ -725,6 +635,7 @@ impl Default for DialectConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Gender;
 
     #[test]
     fn test_dialect_language() {
@@ -739,128 +650,111 @@ mod tests {
         assert_eq!(feedback.score, None);
     }
 
-    #[test]
-    fn test_dialect_with_features_from_dialect() {
-        let features: DialectWithFeatures = Dialect::SpanishArgentinian.into();
-        assert_eq!(features.dialect, Dialect::SpanishArgentinian);
-        assert_eq!(features.feedback.score, None);
+    fn voice(name: &str, gender: Gender) -> Option<ConfiguredVoice> {
+        Some(ConfiguredVoice {
+            name: name.into(),
+            gender,
+        })
+    }
+
+    fn test_voices() -> TtsVoices {
+        TtsVoices::from([
+            (
+                Dialect::SpanishCuban,
+                DialectVoices {
+                    elevenlabs: voice("el-cuban", Gender::MalePresenting),
+                    azure: voice("az-cuban", Gender::FemalePresenting),
+                },
+            ),
+            (
+                Dialect::FrenchAfrican,
+                DialectVoices {
+                    elevenlabs: voice("el-african", Gender::MalePresenting),
+                    azure: None,
+                },
+            ),
+            (Dialect::SpanishCastilian, DialectVoices::default()),
+        ])
     }
 
     #[test]
     fn test_dialect_features_active_dialect() {
-        let features = dialect_features(Dialect::SpanishCuban);
+        let features = dialect_features(Dialect::SpanishCuban, &test_voices());
         assert_eq!(features.dialect, Dialect::SpanishCuban);
-        assert!(
-            features
-                .tts_voices
-                .contains_key(&TTSProviderType::ElevenLabs)
-        );
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::ElevenLabs)
-                .unwrap()
-                .is_some()
-        );
-        assert!(features.tts_voices.contains_key(&TTSProviderType::Azure));
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::Azure)
-                .unwrap()
-                .is_some()
-        );
+        assert_eq!(features.feedback.score, None);
+        assert!(features.tts_voices[&TTSProviderType::ElevenLabs].is_some());
+        assert!(features.tts_voices[&TTSProviderType::Azure].is_some());
+        assert!(features.has_tts());
     }
 
     #[test]
     fn test_dialect_features_inactive_dialect() {
-        let features = dialect_features(Dialect::SpanishCastilian);
+        let features = dialect_features(Dialect::SpanishCastilian, &test_voices());
         assert_eq!(features.dialect, Dialect::SpanishCastilian);
-        assert!(
-            features
-                .tts_voices
-                .contains_key(&TTSProviderType::ElevenLabs)
-        );
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::ElevenLabs)
-                .unwrap()
-                .is_none()
-        );
-        assert!(features.tts_voices.contains_key(&TTSProviderType::Azure));
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::Azure)
-                .unwrap()
-                .is_none()
-        );
+        assert!(features.tts_voices[&TTSProviderType::ElevenLabs].is_none());
+        assert!(features.tts_voices[&TTSProviderType::Azure].is_none());
+        assert!(!features.has_tts());
     }
 
     #[test]
     fn test_dialect_features_french_african_no_azure() {
-        let features = dialect_features(Dialect::FrenchAfrican);
+        let features = dialect_features(Dialect::FrenchAfrican, &test_voices());
         assert_eq!(features.dialect, Dialect::FrenchAfrican);
-        assert!(
-            features
-                .tts_voices
-                .contains_key(&TTSProviderType::ElevenLabs)
-        );
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::ElevenLabs)
-                .unwrap()
-                .is_some()
-        );
-        assert!(features.tts_voices.contains_key(&TTSProviderType::Azure));
-        assert!(
-            features
-                .tts_voices
-                .get(&TTSProviderType::Azure)
-                .unwrap()
-                .is_none()
-        );
+        assert!(features.tts_voices[&TTSProviderType::ElevenLabs].is_some());
+        assert!(features.tts_voices[&TTSProviderType::Azure].is_none());
+        assert!(features.has_tts());
+    }
+
+    #[test]
+    fn test_dialect_without_an_entry_has_no_tts() {
+        let features = dialect_features(Dialect::EnglishRP, &test_voices());
+        assert_eq!(features.tts_voices.len(), 2);
+        assert!(!features.has_tts());
+    }
+
+    #[test]
+    fn test_dialect_with_both_options_null_has_no_tts() {
+        let both_null: TtsVoices =
+            serde_yaml::from_str("thai_isan: { elevenlabs: ~, azure: ~ }").unwrap();
+        assert!(!dialect_features(Dialect::ThaiIsan, &both_null).has_tts());
     }
 
     #[test]
     fn test_tts_voice_has_gender() {
-        let features = dialect_features(Dialect::SpanishCuban);
-        let elevenlabs_voice = features
-            .tts_voices
-            .get(&TTSProviderType::ElevenLabs)
-            .unwrap()
+        let features = dialect_features(Dialect::SpanishCuban, &test_voices());
+        let elevenlabs_voice = features.tts_voices[&TTSProviderType::ElevenLabs]
             .as_ref()
             .unwrap();
+        assert_eq!(elevenlabs_voice.voice_name, "el-cuban");
         assert_eq!(elevenlabs_voice.gender, Gender::MalePresenting);
         assert_eq!(elevenlabs_voice.provider, TTSProviderType::ElevenLabs);
 
-        let azure_voice = features
-            .tts_voices
-            .get(&TTSProviderType::Azure)
-            .unwrap()
+        let azure_voice = features.tts_voices[&TTSProviderType::Azure]
             .as_ref()
             .unwrap();
+        assert_eq!(azure_voice.voice_name, "az-cuban");
         assert_eq!(azure_voice.gender, Gender::FemalePresenting);
         assert_eq!(azure_voice.provider, TTSProviderType::Azure);
     }
 
     #[test]
-    fn test_all_tts_voices_have_gender_set() {
+    fn test_all_tts_voices_carry_their_configured_gender() {
+        let voices = test_voices();
         for dialect in Dialect::all() {
-            let features = dialect_features(dialect);
-            for (provider, voice) in features.tts_voices {
-                if let Some(v) = voice {
-                    // Verify gender is set (either MalePresenting or FemalePresenting)
-                    // This test ensures all voices have an explicit gender assignment
-                    assert!(
-                        matches!(v.gender, Gender::MalePresenting | Gender::FemalePresenting),
-                        "Voice for {} ({:?}) should have gender set",
-                        dialect.name(),
-                        provider
-                    );
-                }
+            let features = dialect_features(dialect, &voices);
+            let configured = voices.get(&dialect).cloned().unwrap_or_default();
+            let expected = [
+                (TTSProviderType::ElevenLabs, configured.elevenlabs),
+                (TTSProviderType::Azure, configured.azure),
+            ];
+            for (provider, voice) in expected {
+                let actual = features.tts_voices[&provider].as_ref();
+                assert_eq!(
+                    actual.map(|v| (v.voice_name.as_str(), v.gender)),
+                    voice.as_ref().map(|v| (v.name.as_str(), v.gender)),
+                    "{} ({provider:?})",
+                    dialect.name()
+                );
             }
         }
     }
@@ -1030,8 +924,10 @@ mod tests {
 
     #[test]
     fn test_new_dialects_are_experimental_without_tts() {
+        let voices = test_voices();
         for dialect in NEW_DIALECTS {
-            let features = dialect_features(dialect);
+            let features = dialect_features(dialect, &voices);
+            assert!(is_experimental(dialect));
             assert!(features.is_experimental);
             assert!(!features.has_tts());
         }

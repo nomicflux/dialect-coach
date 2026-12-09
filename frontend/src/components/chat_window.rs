@@ -1,4 +1,5 @@
 use dialect_coach_shared::UserState;
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::{ConversationBranch, LanguageOption, Message};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use super::icons::NeonRope;
 #[derive(Properties, PartialEq)]
 pub struct ChatWindowProps {
     pub user: Rc<UserState>, // Strict prop
+    pub voices: Rc<TtsVoices>,
     pub is_loading: bool,
     #[prop_or_default]
     pub on_replay_message: Option<Callback<Message>>,
@@ -70,6 +72,22 @@ fn render_start_button(on_auto_start: &Option<Callback<()>>, is_loading: bool) -
     }
 }
 
+fn rope_classes(is_own: bool, has_children: bool) -> Classes {
+    let row_class = if is_own {
+        "rope-anchor--user"
+    } else {
+        "rope-anchor--agent"
+    };
+    // Kept mounted (not gated on has_children) so it stays available as the
+    // branch control; CSS reveals it on hover/focus of the message.
+    let state_class = if has_children {
+        "rope-anchor--branched"
+    } else {
+        "rope-anchor--idle"
+    };
+    classes!("rope-anchor", row_class, state_class)
+}
+
 fn render_rope(
     msg_id: Uuid,
     is_own: bool,
@@ -78,20 +96,8 @@ fn render_rope(
 ) -> Html {
     if let Some(cb) = on_create_branch.clone() {
         let onclick = Callback::from(move |_: MouseEvent| cb.emit(msg_id));
-        let row_class = if is_own {
-            "rope-anchor--user"
-        } else {
-            "rope-anchor--agent"
-        };
-        // Kept mounted (not gated on has_children) so it stays available as the
-        // branch control; CSS reveals it on hover/focus of the message.
-        let state_class = if has_children {
-            "rope-anchor--branched"
-        } else {
-            "rope-anchor--idle"
-        };
         html! {
-            <div class={classes!("rope-anchor", row_class, state_class)}>
+            <div class={rope_classes(is_own, has_children)}>
                 <button
                     type="button"
                     class="neon-rope-container"
@@ -132,6 +138,7 @@ fn render_bubble(
     html! {
         <MessageBubble
             message={msg.clone()}
+            voices={props.voices.clone()}
             is_own_message={is_own}
             on_replay={props.on_replay_message.clone()} on_delete={props.on_delete_message.clone()}
             on_create_branch={props.on_create_branch.clone()} has_child_branches={has_children}

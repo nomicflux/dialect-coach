@@ -1,6 +1,7 @@
 use crate::{
     admin, admin_invites, agent_service, auth_service, embedding_service, persistence,
-    qdrant_service, rate_limiter, state::AppState, tts_handler, tts_service, websocket,
+    qdrant_service, rate_limiter, selection_cache::SelectionCache, state::AppState, tts_handler,
+    tts_service, websocket,
 };
 use anyhow::{Context, Result};
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{delete, get, post},
 };
+use dialect_coach_shared::config::{AppConfig, ElevenLabsTtsConfig, QdrantConfig, TtsVoices};
 use persistence::UserPersistence;
 use std::sync::Arc;
 use tower_http::cors::{Any, CorsLayer};
@@ -25,12 +27,68 @@ pub fn init_logging() {
         .init();
 }
 
-pub async fn init_qdrant(url: &str, api_key: &str) -> Result<Arc<qdrant_service::QdrantService>> {
-    let qdrant = qdrant_service::QdrantService::new(url, api_key)
+/// The application state and the TTS state its router serves, built from the configuration.
+pub async fn build_state(config: &AppConfig) -> Result<(AppState, Option<tts_handler::TtsState>)> {
+    let (qdrant, embeddings, agent, user_persistence) = init_services(config).await?;
+    let (rate_limit_config, org_quota_checker, rate_limiter) =
+        init_rate_limiter(&config.rate_limits);
+    spawn_quota_checks(&org_quota_checker);
+    let mut state = AppState {
+        planning_generator: init_planning(&agent),
+        translation_cache: Arc::new(SelectionCache::new(100)),
+        auth_service: init_auth(user_persistence.clone()),
+        admin_token: std::env::var("ADMIN_TOKEN").ok(),
+        connections: Arc::default(),
+        tts: None,
+        voices: Arc::new(config.tts.voices.clone()),
+        qdrant,
+        agent,
+        embeddings,
+        user_persistence,
+        rate_limiter,
+        rate_limit_config,
+        org_quota_checker,
+    };
+    state.tts = init_tts(&config.tts.eleven_labs, &state);
+    let tts_state = state.tts.clone();
+    Ok((state, tts_state))
+}
+
+type Services = (
+    Option<Arc<qdrant_service::QdrantService>>,
+    Arc<embedding_service::EmbeddingService>,
+    Arc<agent_service::AgentService>,
+    Arc<dyn UserPersistence>,
+);
+
+async fn init_services(config: &AppConfig) -> Result<Services> {
+    let qdrant = init_qdrant(&config.qdrant).await?;
+    let embeddings = init_embeddings()?;
+    let agent = init_agent(&config.llm, qdrant.clone(), embeddings.clone())?;
+    tracing::info!("Initializing user persistence...");
+    let database_url = std::env::var("DATABASE_URL").ok();
+    let user_persistence =
+        init_persistence(database_url.as_deref(), &config.persistence.db_path).await?;
+    Ok((qdrant, embeddings, agent, user_persistence))
+}
+
+/// Qdrant when the configuration enables it; then QDRANT_URL and QDRANT_API_KEY are required.
+pub async fn init_qdrant(
+    config: &QdrantConfig,
+) -> Result<Option<Arc<qdrant_service::QdrantService>>> {
+    if !config.enabled {
+        tracing::info!("Qdrant disabled in the configuration: replies use no corpus examples");
+        return Ok(None);
+    }
+    let url =
+        std::env::var("QDRANT_URL").context("QDRANT_URL must be set when Qdrant is enabled")?;
+    let api_key = std::env::var("QDRANT_API_KEY")
+        .context("QDRANT_API_KEY must be set when Qdrant is enabled")?;
+    let qdrant = qdrant_service::QdrantService::new(&url, &api_key)
         .await
         .context("Failed to initialize Qdrant service")?;
     qdrant.get_collection_info().await?;
-    Ok(Arc::new(qdrant))
+    Ok(Some(Arc::new(qdrant)))
 }
 
 pub fn init_embeddings() -> Result<Arc<embedding_service::EmbeddingService>> {
@@ -41,7 +99,7 @@ pub fn init_embeddings() -> Result<Arc<embedding_service::EmbeddingService>> {
 
 pub fn init_agent(
     llm_config: &dialect_coach_shared::config::LlmConfig,
-    qdrant: Arc<qdrant_service::QdrantService>,
+    qdrant: Option<Arc<qdrant_service::QdrantService>>,
     embeddings: Arc<embedding_service::EmbeddingService>,
 ) -> Result<Arc<agent_service::AgentService>> {
     let agent = agent_service::AgentService::from_config(llm_config, qdrant, embeddings)
@@ -67,6 +125,15 @@ pub fn init_auth(user_persistence: Arc<dyn UserPersistence>) -> Arc<dyn auth_ser
     Arc::new(auth_service::InviteCodeAuthService::new(user_persistence))
 }
 
+fn init_planning(
+    agent: &agent_service::AgentService,
+) -> Arc<agent_service::planning::PlanGenerator> {
+    Arc::new(agent_service::planning::PlanGenerator::new(
+        agent.planning_agent.clone(),
+        agent.ocr_agent.clone(),
+    ))
+}
+
 pub fn init_rate_limiter(
     rate_limits: &dialect_coach_shared::config::RateLimitsConfig,
 ) -> (
@@ -84,37 +151,48 @@ pub fn init_rate_limiter(
     (config, org_quota_checker, rate_limiter)
 }
 
-pub fn init_tts(
-    tts_config: &dialect_coach_shared::config::TtsConfig,
-    user_persistence: Arc<dyn UserPersistence>,
-    rate_limiter: Arc<rate_limiter::service::RateLimiter>,
-    rate_limit_config: Arc<rate_limiter::config::RateLimitConfig>,
-    connections: crate::state::Connections,
-) -> Option<tts_handler::TtsState> {
-    match ElevenLabsTtsProvider::from_config(&tts_config.eleven_labs) {
-        Ok(tts_provider) => {
-            let tts_service = tts_service::TtsService::new(Arc::new(tts_provider));
-            tracing::info!("TTS service is available");
-            Some(tts_handler::TtsState {
-                service: Arc::new(tts_service),
-                user_persistence,
-                rate_limiter,
-                rate_limit_config,
-                connections,
-            })
-        }
-        Err(e) => {
+/// Checks the Anthropic and ElevenLabs organization quotas in the background.
+fn spawn_quota_checks(org_quota_checker: &Arc<rate_limiter::org_quota::OrgQuotaChecker>) {
+    let anthropic_admin_key = std::env::var("ANTHROPIC_ADMIN_API_KEY").ok();
+    let elevenlabs_api_key = std::env::var("ELEVEN_LABS_API_KEY").ok();
+    org_quota_checker
+        .clone()
+        .spawn_background_task(anthropic_admin_key, elevenlabs_api_key);
+}
+
+/// TTS state when ElevenLabs is enabled and its provider initializes.
+pub fn init_tts(config: &ElevenLabsTtsConfig, state: &AppState) -> Option<tts_handler::TtsState> {
+    let provider = eleven_labs_provider(config, state.voices.clone())?;
+    Some(tts_handler::TtsState {
+        service: Arc::new(tts_service::TtsService::new(Arc::new(provider))),
+        user_persistence: state.user_persistence.clone(),
+        rate_limiter: state.rate_limiter.clone(),
+        rate_limit_config: state.rate_limit_config.clone(),
+        connections: state.connections.clone(),
+    })
+}
+
+fn eleven_labs_provider(
+    config: &ElevenLabsTtsConfig,
+    voices: Arc<TtsVoices>,
+) -> Option<ElevenLabsTtsProvider> {
+    if !config.enabled {
+        tracing::info!("ElevenLabs disabled in the configuration: text-to-speech is off");
+        return None;
+    }
+    ElevenLabsTtsProvider::from_config(config, voices)
+        .inspect(|_| tracing::info!("TTS service is available"))
+        .inspect_err(|e| {
             tracing::warn!(
                 "TTS service initialization failed: {}. TTS endpoints will return errors.",
                 e
-            );
-            None
-        }
-    }
+            )
+        })
+        .ok()
 }
 
 pub fn build_router(state: AppState, tts_state: Option<tts_handler::TtsState>) -> Router {
-    let mut app = Router::new()
+    Router::new()
         .route("/health", get(health_check))
         .route("/ws", get(websocket::websocket_handler))
         .route("/admin", get(serve_admin_html))
@@ -124,24 +202,9 @@ pub fn build_router(state: AppState, tts_state: Option<tts_handler::TtsState>) -
         .route(
             "/admin/api/invites/{code}",
             delete(admin_invites::delete_invite),
-        );
-
-    // Add TTS routes only if TTS service is available
-    if let Some(tts_state) = tts_state {
-        let tts_router = Router::new()
-            .route("/status", get(tts_handler::status_handler))
-            .route("/cache", delete(tts_handler::clear_cache_handler))
-            .with_state(tts_state);
-        app = app.nest("/api/tts", tts_router);
-    } else {
-        // Add fallback TTS endpoints that return service unavailable
-        let fallback_router = Router::new()
-            .route("/status", get(tts_handler::tts_unavailable_handler))
-            .route("/cache", delete(tts_handler::tts_unavailable_handler));
-        app = app.nest("/api/tts", fallback_router);
-    }
-
-    app.layer(TraceLayer::new_for_http())
+        )
+        .nest("/api/tts", tts_router(tts_state))
+        .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
@@ -149,6 +212,21 @@ pub fn build_router(state: AppState, tts_state: Option<tts_handler::TtsState>) -
                 .allow_headers(Any),
         )
         .with_state(state)
+}
+
+/// The TTS routes, or routes that report the service unavailable when TTS is off.
+fn tts_router(tts_state: Option<tts_handler::TtsState>) -> Router<AppState> {
+    match tts_state {
+        // Add TTS routes only if TTS service is available
+        Some(tts_state) => Router::new()
+            .route("/status", get(tts_handler::status_handler))
+            .route("/cache", delete(tts_handler::clear_cache_handler))
+            .with_state(tts_state),
+        // Add fallback TTS endpoints that return service unavailable
+        None => Router::new()
+            .route("/status", get(tts_handler::tts_unavailable_handler))
+            .route("/cache", delete(tts_handler::tts_unavailable_handler)),
+    }
 }
 
 async fn health_check() -> impl IntoResponse {
@@ -159,5 +237,26 @@ async fn serve_admin_html() -> Result<Html<String>, StatusCode> {
     match std::fs::read_to_string("static/admin.html") {
         Ok(content) => Ok(Html(content)),
         Err(_) => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_qdrant_needs_no_connection_settings() {
+        let qdrant = init_qdrant(&QdrantConfig { enabled: false }).await.unwrap();
+        assert!(qdrant.is_none());
+    }
+
+    #[test]
+    fn disabled_eleven_labs_gives_no_provider() {
+        let config = ElevenLabsTtsConfig {
+            enabled: false,
+            url: "https://api.elevenlabs.io/v1/".into(),
+            model: "eleven_multilingual_v2".into(),
+        };
+        assert!(eleven_labs_provider(&config, Arc::default()).is_none());
     }
 }

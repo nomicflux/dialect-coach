@@ -9,6 +9,7 @@ use crate::services::plan_service::PlanService;
 use crate::utils::perf::PerfGuard;
 use dialect_coach_shared::Dialect;
 use dialect_coach_shared::UserState;
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::{ConversationBranch, LearningGoal, LearningItem, Message};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub struct StudyDrawerContentProps {
     pub active_tab: DrawerTab,
     pub on_tab_change: Callback<DrawerTab>,
     pub user: Rc<UserState>, // Strict prop
+    pub voices: Rc<TtsVoices>,
     pub is_admin: bool,
     pub dispatch: Callback<UserDomainAction>, // Strict prop
     pub branches: Arc<Vec<ConversationBranch>>,
@@ -106,7 +108,7 @@ fn render_plan(props: &StudyDrawerContentProps) -> Html {
 
 fn render_settings(props: &StudyDrawerContentProps) -> Html {
     html! {
-        <Settings user={props.user.clone()} is_admin={props.is_admin}
+        <Settings user={props.user.clone()} voices={props.voices.clone()} is_admin={props.is_admin}
             dispatch={props.dispatch.clone()} on_log_out={props.on_log_out.clone()} />
     }
 }

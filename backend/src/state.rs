@@ -6,6 +6,7 @@ use crate::qdrant_service;
 use crate::rate_limiter;
 use crate::selection_cache::SelectionCache;
 use crate::tts_handler::TtsState;
+use dialect_coach_shared::config::TtsVoices;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -17,7 +18,8 @@ pub type Connections = Arc<Mutex<HashMap<Uuid, Vec<tokio::sync::mpsc::UnboundedS
 /// Application state shared across handlers
 #[derive(Clone)]
 pub struct AppState {
-    pub qdrant: Arc<qdrant_service::QdrantService>,
+    /// None when Qdrant is disabled in the configuration.
+    pub qdrant: Option<Arc<qdrant_service::QdrantService>>,
     pub agent: Arc<agent_service::AgentService>,
     pub embeddings: Arc<embedding_service::EmbeddingService>,
     pub user_persistence: Arc<dyn UserPersistence>,
@@ -31,4 +33,6 @@ pub struct AppState {
     pub admin_token: Option<String>,
     /// None when the TTS provider failed to initialize.
     pub tts: Option<TtsState>,
+    /// Each dialect's configured voices.
+    pub voices: Arc<TtsVoices>,
 }

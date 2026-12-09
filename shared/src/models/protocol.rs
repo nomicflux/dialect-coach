@@ -3,6 +3,7 @@ use super::{
     GrammarResponse, InitialUserSettings, Message, SaveGuard, TranslateRequest, TranslateResponse,
     UsageStats, User, UserMessageWithContext, UserState, plan::import::SimpleImportLanguagePlan,
 };
+use crate::config::TtsVoices;
 use crate::tts::TtsRequest;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -10,8 +11,8 @@ use uuid::Uuid;
 /// Identifies a request; its reply carries the same id.
 pub type RequestId = Uuid;
 
-/// User, their state, and a session token; or why sign-in failed.
-pub type SignInResult = Result<(User, UserState, String), String>;
+/// User, their state, a session token and the configured voices; or why sign-in failed.
+pub type SignInResult = Result<(User, UserState, String, TtsVoices), String>;
 
 /// A client request on the single WebSocket connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,9 +156,10 @@ pub enum Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ConfiguredVoice, DialectVoices};
     use crate::models::{
-        AgentResponse, Formality, Language, MessageMetadata, PartialLearningItem, PartialMistake,
-        PhraseTranslation, TeachingMode,
+        AgentResponse, Formality, Gender, Language, MessageMetadata, PartialLearningItem,
+        PartialMistake, PhraseTranslation, TeachingMode,
     };
     use serde::de::DeserializeOwned;
 
@@ -195,10 +197,20 @@ mod tests {
         )
     }
 
-    fn signed_in_user() -> (User, UserState, String) {
+    fn signed_in_user() -> (User, UserState, String, TtsVoices) {
         let user = User::new(Uuid::new_v4(), "charlie".into(), "c@example.com".into());
         let state = UserState::new(user.id);
-        (user, state, "eyJhbGciOiJIUzI1NiJ9.signin".into())
+        let voices = TtsVoices::from([(
+            Dialect::SpanishCuban,
+            DialectVoices {
+                elevenlabs: Some(ConfiguredVoice {
+                    name: "voice-id".into(),
+                    gender: Gender::MalePresenting,
+                }),
+                azure: None,
+            },
+        )]);
+        (user, state, "eyJhbGciOiJIUzI1NiJ9.signin".into(), voices)
     }
 
     #[test]

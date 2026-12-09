@@ -4,10 +4,12 @@ use rig::completion::{
 use rig::one_or_many::OneOrMany;
 use uuid::Uuid;
 
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::{
-    AIActionRequest, AgentResponse, AgentUsageStats, ChatRequest, Dialect, Gender, Message,
-    MessageContent, MessageMetadata, UserGender, UserMessageWithContext,
+    AIActionRequest, AgentAnalysis, AgentResponse, AgentUsage, AgentUsageStats, ChatRequest,
+    ConversationContext, Dialect, Gender, Message, MessageContent, MessageMetadata, UsageStats,
+    UserGender, UserMessageWithContext,
 };
 
 use crate::rag_config::RAGConfig;
@@ -57,12 +59,18 @@ pub fn handle_agent_error(parsed_msg: &Message, error: anyhow::Error) -> Message
     )
 }
 
+type AgentRun = (
+    Result<AgentResponse, anyhow::Error>,
+    Result<AgentAnalysis, anyhow::Error>,
+    AgentUsageStats,
+);
+
 async fn handle_parallel_agents_success(
     state: &AppState,
     user_id: Uuid,
-    usage_stats: dialect_coach_shared::UsageStats,
+    usage_stats: UsageStats,
     response_result: Result<AgentResponse, anyhow::Error>,
-    analysis_result: Result<dialect_coach_shared::AgentAnalysis, anyhow::Error>,
+    analysis_result: Result<AgentAnalysis, anyhow::Error>,
     agent_usage: &AgentUsageStats,
     now: i64,
 ) -> Result<AgentResponse, anyhow::Error> {
@@ -97,6 +105,7 @@ fn build_response_params<'a>(
     dialect: Dialect,
     history_vec: &'a [RigMessage],
     rag_config: &'a RAGConfig,
+    voices: &TtsVoices,
 ) -> GenerateResponseParams<'a> {
     let formality = msg_with_context.message.metadata.formality;
     let teaching_mode = msg_with_context.message.metadata.teaching_mode;
@@ -106,7 +115,7 @@ fn build_response_params<'a>(
             msg_with_context.activity.as_ref(),
         ),
         user_message: user_text,
-        dialect: dialect_features(dialect),
+        dialect: dialect_features(dialect, voices),
         formality,
         teaching_mode,
         conversation_history: history_vec,
@@ -123,16 +132,7 @@ fn build_response_params<'a>(
     }
 }
 
-async fn run_agents_with_analysis(
-    state: &AppState,
-    params: &GenerateResponseParams<'_>,
-    msg_with_context: &UserMessageWithContext,
-    dialect: Dialect,
-    user_id: Uuid,
-    usage_stats: dialect_coach_shared::UsageStats,
-    now: i64,
-) -> Result<AgentResponse, anyhow::Error> {
-    // Use learning items from msg_with_context - frontend has already filtered by dialect
+fn log_learning_item_counts(msg_with_context: &UserMessageWithContext) {
     tracing::info!(
         "Running agents in parallel: {} mistakes, {} explained, {} translated, {} exploratory items",
         msg_with_context.past_mistakes.len(),
@@ -140,32 +140,64 @@ async fn run_agents_with_analysis(
         msg_with_context.past_translated.len(),
         msg_with_context.past_exploratory.len()
     );
+}
 
+async fn analyze_message(
+    state: &AppState,
+    msg_with_context: &UserMessageWithContext,
+    dialect: Dialect,
+    usage_stats: &UsageStats,
+) -> (Result<AgentAnalysis, anyhow::Error>, Vec<AgentUsage>) {
     let user_text = msg_with_context.message.get_content();
     let activity_context = message_analysis_context(msg_with_context);
+    state
+        .agent
+        .generate_analysis(crate::agent_service::analysis::AnalysisRequestParams {
+            allowed: super::activity::check_analysis_quota(state, usage_stats).is_ok(),
+            activity: activity_context.as_ref(),
+            dialect,
+            msg: &user_text,
+            mistakes: &msg_with_context.past_mistakes,
+            explained: &msg_with_context.past_explained,
+            translated: &msg_with_context.past_translated,
+            exploratory: &msg_with_context.past_exploratory,
+            language_option: &msg_with_context.language_option,
+        })
+        .await
+}
 
+async fn run_response_and_analysis(
+    state: &AppState,
+    params: &GenerateResponseParams<'_>,
+    msg_with_context: &UserMessageWithContext,
+    dialect: Dialect,
+    usage_stats: &UsageStats,
+) -> AgentRun {
     let ((response_result, response_usage, learning_usage), (analysis_result, analysis_usage)) = tokio::join!(
         state.agent.generate_response(params),
-        state
-            .agent
-            .generate_analysis(crate::agent_service::analysis::AnalysisRequestParams {
-                allowed: super::activity::check_analysis_quota(state, &usage_stats).is_ok(),
-                activity: activity_context.as_ref(),
-                dialect,
-                msg: &user_text,
-                mistakes: &msg_with_context.past_mistakes,
-                explained: &msg_with_context.past_explained,
-                translated: &msg_with_context.past_translated,
-                exploratory: &msg_with_context.past_exploratory,
-                language_option: &msg_with_context.language_option,
-            })
+        analyze_message(state, msg_with_context, dialect, usage_stats)
     );
-
     let agent_usage = AgentUsageStats {
         response_usage,
         learning_usage,
         analysis_usage,
     };
+    (response_result, analysis_result, agent_usage)
+}
+
+async fn run_agents_with_analysis(
+    state: &AppState,
+    params: &GenerateResponseParams<'_>,
+    msg_with_context: &UserMessageWithContext,
+    dialect: Dialect,
+    user_id: Uuid,
+    usage_stats: UsageStats,
+    now: i64,
+) -> Result<AgentResponse, anyhow::Error> {
+    // Use learning items from msg_with_context - frontend has already filtered by dialect
+    log_learning_item_counts(msg_with_context);
+    let (response_result, analysis_result, agent_usage) =
+        run_response_and_analysis(state, params, msg_with_context, dialect, &usage_stats).await;
 
     handle_parallel_agents_success(
         state,
@@ -179,14 +211,14 @@ async fn run_agents_with_analysis(
     .await
 }
 
-async fn run_agents_parallel(
-    state: &AppState,
-    msg_with_context: &UserMessageWithContext,
-    dialect: Dialect,
-    history_vec: &[RigMessage],
-) -> Result<AgentResponse, anyhow::Error> {
-    let user_text = msg_with_context.message.get_content();
-    user::validate_user_message(&user_text)?;
+fn has_active_activity(msg_with_context: &UserMessageWithContext) -> bool {
+    msg_with_context
+        .activity
+        .as_ref()
+        .is_some_and(|a| a.snapshot.is_active())
+}
+
+fn validate_message_activity(msg_with_context: &UserMessageWithContext) -> anyhow::Result<()> {
     if let Some(activity) = &msg_with_context.activity {
         anyhow::ensure!(
             activity.branch_id == msg_with_context.active_branch_id,
@@ -198,12 +230,14 @@ async fn run_agents_parallel(
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
     }
+    Ok(())
+}
 
-    let has_learning_items = has_learning_items(msg_with_context)
-        || msg_with_context
-            .activity
-            .as_ref()
-            .is_some_and(|a| a.snapshot.is_active());
+async fn check_message_rate_limits(
+    state: &AppState,
+    msg_with_context: &UserMessageWithContext,
+    has_learning_items: bool,
+) -> Result<UsageStats, anyhow::Error> {
     let teaching_mode = msg_with_context.message.metadata.teaching_mode;
     tracing::info!(
         "run_agents_parallel: has_learning_items={}, teaching_mode={:?}, past_mistakes={}, past_explained={}, past_translated={}, past_exploratory={}",
@@ -214,27 +248,38 @@ async fn run_agents_parallel(
         msg_with_context.past_translated.len(),
         msg_with_context.past_exploratory.len()
     );
-    let usage_stats = user_state::check_rate_limits(
+    user_state::check_rate_limits(
         state,
         msg_with_context.user_id,
         teaching_mode,
-        has_learning_items
-            && !msg_with_context
-                .activity
-                .as_ref()
-                .is_some_and(|a| a.snapshot.is_active()),
+        has_learning_items && !has_active_activity(msg_with_context),
     )
-    .await?;
-    let user_id = msg_with_context.user_id;
+    .await
+}
+
+async fn run_agents_parallel(
+    state: &AppState,
+    msg: &UserMessageWithContext,
+    dialect: Dialect,
+    history_vec: &[RigMessage],
+) -> Result<AgentResponse, anyhow::Error> {
+    let user_text = msg.message.get_content();
+    user::validate_user_message(&user_text)?;
+    validate_message_activity(msg)?;
+
+    let has_learning_items = has_learning_items(msg) || has_active_activity(msg);
+    let usage_stats = check_message_rate_limits(state, msg, has_learning_items).await?;
+    let user_id = msg.user_id;
 
     let rag_config = RAGConfig::default_config();
     let now = chrono::Utc::now().timestamp();
     let params = build_response_params(
         &user_text,
-        msg_with_context,
+        msg,
         dialect,
         history_vec,
         &rag_config,
+        &state.voices,
     );
 
     if !has_learning_items {
@@ -242,16 +287,7 @@ async fn run_agents_parallel(
         run_response_only(state, &params, user_id, usage_stats, now).await
     } else {
         tracing::info!("Taking run_agents_with_analysis path (has learning items)");
-        run_agents_with_analysis(
-            state,
-            &params,
-            msg_with_context,
-            dialect,
-            user_id,
-            usage_stats,
-            now,
-        )
-        .await
+        run_agents_with_analysis(state, &params, msg, dialect, user_id, usage_stats, now).await
     }
 }
 
@@ -297,12 +333,10 @@ async fn call_agent_and_respond(
     respond(&msg_with_context.message, result)
 }
 
-fn extract_agent_gender(dialect: Dialect) -> Gender {
+fn extract_agent_gender(dialect: Dialect, voices: &TtsVoices) -> Gender {
     use dialect_coach_shared::TTSProviderType;
 
-    let dialect_features = dialect_features(dialect);
-
-    dialect_features
+    dialect_features(dialect, voices)
         .tts_voices
         .get(&TTSProviderType::ElevenLabs)
         .and_then(|voice| voice.as_ref().map(|v| v.gender))
@@ -332,10 +366,11 @@ fn build_conversation_instruction(
     dialect: Dialect,
     formality: dialect_coach_shared::Formality,
     user_gender: UserGender,
+    voices: &TtsVoices,
 ) -> String {
     let dialect_name = dialect.name();
     let formality_name = formality.name();
-    let agent_gender = extract_agent_gender(dialect);
+    let agent_gender = extract_agent_gender(dialect, voices);
     let gender_context = format_gender_context(user_gender, agent_gender);
 
     match action {
@@ -417,10 +452,16 @@ fn conversation_prompt(
     action: &AIActionRequest,
     context: &dialect_coach_shared::ConversationContext,
     session_id: Uuid,
+    voices: &TtsVoices,
 ) -> Message {
     let dialect = context.dialect;
-    let instruction =
-        build_conversation_instruction(action, dialect, context.formality, context.user_gender);
+    let instruction = build_conversation_instruction(
+        action,
+        dialect,
+        context.formality,
+        context.user_gender,
+        voices,
+    );
     let metadata = MessageMetadata::at_now(
         context.formality,
         context.teaching_mode,
@@ -438,7 +479,7 @@ async fn process_conversation_action(
     user_id: Uuid,
     session_id: Uuid,
 ) -> Message {
-    let prompt_message = conversation_prompt(action, context, session_id);
+    let prompt_message = conversation_prompt(action, context, session_id, &state.voices);
     let result = call_agent_for_conversation_action(state, action, user_id).await;
     respond(&prompt_message, result)
 }
@@ -460,18 +501,16 @@ async fn run_response_only(
     result
 }
 
-async fn call_agent_for_conversation_action(
-    state: &AppState,
-    action: &AIActionRequest,
-    user_id: Uuid,
-) -> Result<AgentResponse, anyhow::Error> {
-    let context = match action {
+fn action_context(action: &AIActionRequest) -> &ConversationContext {
+    match action {
         AIActionRequest::StartActivity { context }
         | AIActionRequest::StartConversation { context } => context,
         AIActionRequest::ContinueBranch { context, .. } => context,
         _ => unreachable!("Only conversation actions"),
-    };
+    }
+}
 
+fn validate_action_activity(context: &ConversationContext) -> anyhow::Result<()> {
     if let Some(activity) = &context.activity {
         anyhow::ensure!(
             context.branch_id.is_none_or(|id| id == activity.branch_id),
@@ -483,68 +522,118 @@ async fn call_agent_for_conversation_action(
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
     }
-    let dialect = context.dialect;
-    let formality = context.formality;
-    let teaching_mode = context.teaching_mode;
-    let user_gender = context.user_gender;
+    Ok(())
+}
 
-    let usage_stats = user_state::check_rate_limits(state, user_id, teaching_mode, false).await?;
+fn is_active_activity(context: &ConversationContext) -> bool {
+    context
+        .activity
+        .as_ref()
+        .is_some_and(|a| a.snapshot.is_active())
+}
 
-    let instruction = build_conversation_instruction(action, dialect, formality, user_gender);
-    let history_vec = build_context_from_messages(&context.context_messages);
-    let rag_config = RAGConfig::default_config();
-
-    let params = GenerateResponseParams {
+fn conversation_params<'a>(
+    context: &'a ConversationContext,
+    instruction: &'a str,
+    history: &'a [RigMessage],
+    rag_config: &'a RAGConfig,
+    voices: &TtsVoices,
+) -> GenerateResponseParams<'a> {
+    GenerateResponseParams {
         activity: crate::agent_service::response::PartnerActivity::from_context(
             context.activity.as_ref(),
         ),
-        user_message: &instruction,
-        dialect: dialect_features(dialect),
-        formality,
-        teaching_mode,
-        conversation_history: &history_vec,
+        user_message: instruction,
+        dialect: dialect_features(context.dialect, voices),
+        formality: context.formality,
+        teaching_mode: context.teaching_mode,
+        conversation_history: history,
         learning_goals: &context.learning_goals,
-        rag_config: &rag_config,
+        rag_config,
         past_mistakes: &context.past_mistakes,
         past_explained: &context.past_explained,
         past_translated: &context.past_translated,
         past_exploratory: &context.past_exploratory,
-        user_gender,
+        user_gender: context.user_gender,
         language_option: &context.language_option,
         active_plan: context.active_plan.as_ref(),
         language_level: context.language_level,
-    };
+    }
+}
 
+fn action_analysis_allowed(
+    state: &AppState,
+    context: &ConversationContext,
+    usage_stats: &UsageStats,
+) -> bool {
+    !is_active_activity(context)
+        || super::activity::check_analysis_quota(state, usage_stats).is_ok()
+}
+
+fn action_analysis_params<'a>(
+    context: &'a ConversationContext,
+    empty: &'a String,
+    allowed: bool,
+) -> crate::agent_service::analysis::AnalysisRequestParams<'a> {
+    crate::agent_service::analysis::AnalysisRequestParams {
+        allowed,
+        activity: context
+            .activity
+            .as_ref()
+            .filter(|a| a.snapshot.is_active())
+            .map(|_| context),
+        dialect: context.dialect,
+        msg: empty,
+        mistakes: &[],
+        explained: &[],
+        translated: &[],
+        exploratory: &[],
+        language_option: &context.language_option,
+    }
+}
+
+async fn run_action_agents(
+    state: &AppState,
+    action: &AIActionRequest,
+    context: &ConversationContext,
+    usage_stats: &UsageStats,
+) -> AgentRun {
+    let instruction = build_conversation_instruction(
+        action,
+        context.dialect,
+        context.formality,
+        context.user_gender,
+        &state.voices,
+    );
+    let history = build_context_from_messages(&context.context_messages);
+    let rag_config = RAGConfig::default_config();
+    let params = conversation_params(context, &instruction, &history, &rag_config, &state.voices);
     let empty = String::new();
+    let allowed = action_analysis_allowed(state, context, usage_stats);
+    let analysis_params = action_analysis_params(context, &empty, allowed);
     let ((result, response_usage), (analysis_result, analysis_usage)) = tokio::join!(
         state.agent.generate_response_for_action(&params),
-        state
-            .agent
-            .generate_analysis(crate::agent_service::analysis::AnalysisRequestParams {
-                allowed: !context
-                    .activity
-                    .as_ref()
-                    .is_some_and(|a| a.snapshot.is_active())
-                    || super::activity::check_analysis_quota(state, &usage_stats).is_ok(),
-                activity: context
-                    .activity
-                    .as_ref()
-                    .filter(|a| a.snapshot.is_active())
-                    .map(|_| context.as_ref()),
-                dialect,
-                msg: &empty,
-                mistakes: &[],
-                explained: &[],
-                translated: &[],
-                exploratory: &[],
-                language_option: &context.language_option,
-            })
+        state.agent.generate_analysis(analysis_params)
     );
     let agent_usage = AgentUsageStats {
         response_usage,
         learning_usage: vec![],
         analysis_usage,
     };
+    (result, analysis_result, agent_usage)
+}
+
+async fn call_agent_for_conversation_action(
+    state: &AppState,
+    action: &AIActionRequest,
+    user_id: Uuid,
+) -> Result<AgentResponse, anyhow::Error> {
+    let context = action_context(action);
+    validate_action_activity(context)?;
+    let teaching_mode = context.teaching_mode;
+    let usage_stats = user_state::check_rate_limits(state, user_id, teaching_mode, false).await?;
+    let (result, analysis_result, agent_usage) =
+        run_action_agents(state, action, context, &usage_stats).await;
     handle_parallel_agents_success(
         state,
         user_id,
@@ -557,6 +646,25 @@ async fn call_agent_for_conversation_action(
     .await
 }
 
+async fn start_activity(
+    state: &AppState,
+    session_id: Uuid,
+    user_id: Uuid,
+    action: &AIActionRequest,
+    context: &ConversationContext,
+) -> Result<Message, String> {
+    if !is_active_activity(context) {
+        return Err("No active activity".into());
+    }
+    let result = call_agent_for_conversation_action(state, action, user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(handle_agent_success(
+        &conversation_prompt(action, context, session_id, &state.voices),
+        result,
+    ))
+}
+
 /// The coach's reply to a chat request.
 pub async fn answer(state: &AppState, request: ChatRequest) -> Result<Message, String> {
     if let ChatRequest::Action {
@@ -566,20 +674,7 @@ pub async fn answer(state: &AppState, request: ChatRequest) -> Result<Message, S
     } = &request
         && let AIActionRequest::StartActivity { context } = action.as_ref()
     {
-        if !context
-            .activity
-            .as_ref()
-            .is_some_and(|a| a.snapshot.is_active())
-        {
-            return Err("No active activity".into());
-        }
-        let result = call_agent_for_conversation_action(state, action, *user_id)
-            .await
-            .map_err(|e| e.to_string())?;
-        return Ok(handle_agent_success(
-            &conversation_prompt(action, context, *session_id),
-            result,
-        ));
+        return start_activity(state, *session_id, *user_id, action, context).await;
     }
     Ok(match request {
         ChatRequest::Message(message) => process_user_message(state, *message).await,
@@ -744,9 +839,8 @@ mod tests {
         assert_eq!(prompt.metadata.session_id, session_id);
     }
 
-    #[test]
-    fn test_conversation_prompt_uses_context_settings() {
-        let context = dialect_coach_shared::ConversationContext {
+    fn argentinian_formal_context() -> dialect_coach_shared::ConversationContext {
+        dialect_coach_shared::ConversationContext {
             branch_id: None,
             activity: None,
             active_plan: None,
@@ -762,11 +856,16 @@ mod tests {
             teaching_mode: TeachingMode::Immersive,
             language_level: dialect_coach_shared::LanguageLevel::default(),
             context_messages: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn test_conversation_prompt_uses_context_settings() {
+        let context = argentinian_formal_context();
         let action = AIActionRequest::StartConversation {
             context: Box::new(context.clone()),
         };
-        let prompt = conversation_prompt(&action, &context, Uuid::new_v4());
+        let prompt = conversation_prompt(&action, &context, Uuid::new_v4(), &TtsVoices::default());
         assert!(
             prompt
                 .get_content()
@@ -783,11 +882,11 @@ mod activity_context_tests {
     use dialect_coach_shared::{
         ActivityContext, ActivityDefinition, ActivitySnapshot, LearningGoal, UserState,
     };
-    #[test]
-    fn ordinary_check_includes_submitted_user_and_not_future_reply() {
-        let user = UserState::new(Uuid::new_v4());
-        let prior = user.create_user_msg(Uuid::new_v4(), "Earlier");
-        let incoming = user.create_user_msg(Uuid::new_v4(), "A las seis");
+    fn request_in_active_activity(
+        user: &UserState,
+        prior: &Message,
+        incoming: &Message,
+    ) -> UserMessageWithContext {
         let snapshot = ActivitySnapshot::new(ActivityDefinition {
             activity_id: Uuid::new_v4(),
             title: "Meet".into(),
@@ -800,7 +899,7 @@ mod activity_context_tests {
                 completed: None,
             }],
         });
-        let request = UserMessageWithContext::builder(user.user_id, incoming.clone())
+        UserMessageWithContext::builder(user.user_id, incoming.clone())
             .active_branch_id(user.active_branch_id)
             .context_messages(vec![prior.clone()])
             .activity(Some(ActivityContext {
@@ -808,7 +907,15 @@ mod activity_context_tests {
                 snapshot,
                 activity_message_ids: vec![prior.id],
             }))
-            .build();
+            .build()
+    }
+
+    #[test]
+    fn ordinary_check_includes_submitted_user_and_not_future_reply() {
+        let user = UserState::new(Uuid::new_v4());
+        let prior = user.create_user_msg(Uuid::new_v4(), "Earlier");
+        let incoming = user.create_user_msg(Uuid::new_v4(), "A las seis");
+        let request = request_in_active_activity(&user, &prior, &incoming);
         let check = message_analysis_context(&request).unwrap();
         assert_eq!(check.context_messages.last().unwrap().id, incoming.id);
         assert_eq!(

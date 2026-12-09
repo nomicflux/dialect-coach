@@ -25,7 +25,8 @@ use dialect_coach_backend::{
 use dialect_coach_shared::{
     ActivityDefinition, AgentResponse, AgentUsage, Dialect, Formality, GenerateActivityRequest,
     Mistake, MistakeCategory, PlanRequest, PlanSource, TeachingMode, UserGender, UserState,
-    config::LlmConfig, dialect_features,
+    config::{LlmConfig, TtsVoices},
+    dialect_features,
 };
 use prost::Message;
 use qdrant_client::qdrant::{
@@ -243,7 +244,7 @@ async fn corpus_is_searched_for_a_dialect_outside_the_old_corpus_list() {
     let (service, _, _) = local_service(&state).await;
     let (history, rag) = (corpus_history(), RAGConfig::default_config());
     let mut params = corpus_params(&history, &rag);
-    params.dialect = dialect_features(Dialect::VietnameseNorthern);
+    params.dialect = dialect_features(Dialect::VietnameseNorthern, &TtsVoices::default());
     service.generate_response(&params).await.0.unwrap();
     let requests = state.qdrant.lock().unwrap();
     assert!(!requests.is_empty());
@@ -305,7 +306,7 @@ fn corpus_params<'a>(history: &'a [RigMessage], rag: &'a RAGConfig) -> GenerateR
     GenerateResponseParams {
         activity: None,
         user_message: INPUT,
-        dialect: dialect_features(CORPUS_DIALECT),
+        dialect: dialect_features(CORPUS_DIALECT, &TtsVoices::default()),
         formality: Formality::Informal,
         teaching_mode: TeachingMode::Corrective,
         conversation_history: history,
@@ -552,7 +553,7 @@ async fn assert_local_activity(
     planning: &dyn CompletionAgent,
     request: &GenerateActivityRequest,
 ) {
-    let (activity, _) = activity::generate(planning, request).await;
+    let (activity, _) = activity::generate(planning, request, &TtsVoices::default()).await;
     assert_activity_fields(&activity.unwrap());
     let activity_request = state.llm.lock().unwrap().pop().unwrap();
     assert_eq!(activity_request["model"], "planning");
@@ -574,7 +575,8 @@ async fn assert_unsupported_temperature(
         Some("fixture"),
     )
     .unwrap();
-    let (error, usage) = activity::generate(unsupported.as_ref(), request).await;
+    let (error, usage) =
+        activity::generate(unsupported.as_ref(), request, &TtsVoices::default()).await;
     assert!(
         error
             .unwrap_err()

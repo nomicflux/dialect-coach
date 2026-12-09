@@ -7,6 +7,8 @@ use crate::app::user_state_callbacks::{
     on_thai_script_change, on_user_gender_change,
 };
 use dialect_coach_shared::UserState;
+use dialect_coach_shared::config::TtsVoices;
+use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::models::{
     ArabicScript, ChineseCharacters, Dialect, Formality, JapaneseScript, Language, LanguageLevel,
     LanguageOption, MandarinScript, PersianScript, TeachingMode, ThaiScript, UserGender,
@@ -17,6 +19,7 @@ use yew::prelude::*;
 #[derive(Properties)]
 pub struct SettingsProps {
     pub user: Rc<UserState>,
+    pub voices: Rc<TtsVoices>,
     pub is_admin: bool,
     pub dispatch: Callback<UserDomainAction>,
     pub on_log_out: Callback<MouseEvent>,
@@ -25,6 +28,7 @@ pub struct SettingsProps {
 impl PartialEq for SettingsProps {
     fn eq(&self, other: &Self) -> bool {
         self.user == other.user
+            && self.voices == other.voices
             && self.is_admin == other.is_admin
             && self.dispatch == other.dispatch
             && self.on_log_out == other.on_log_out
@@ -80,27 +84,35 @@ fn render_language_field(user: &UserState, dispatch: Callback<UserDomainAction>)
     }
 }
 
-fn render_dialect_options(user: &UserState) -> Html {
+fn render_dialect_options(user: &UserState, voices: &TtsVoices) -> Html {
     let current = user.current_dialect();
     user.current_dialects()
-        .iter()
-        .map(|features| {
-            let tts = if features.has_tts() { "🔊" } else { "" };
+        .into_iter()
+        .map(|dialect| {
+            let tts = if dialect_features(dialect, voices).has_tts() {
+                "🔊"
+            } else {
+                ""
+            };
             html! {
-                <option value={features.dialect.id()} selected={features.dialect == current}>
-                    {format!("{} {}", features.dialect.name(), tts)}
+                <option value={dialect.id()} selected={dialect == current}>
+                    {format!("{} {}", dialect.name(), tts)}
                 </option>
             }
         })
         .collect()
 }
 
-fn render_dialect_field(user: &UserState, dispatch: Callback<UserDomainAction>) -> Html {
+fn render_dialect_field(
+    user: &UserState,
+    voices: &TtsVoices,
+    dispatch: Callback<UserDomainAction>,
+) -> Html {
     html! {
         <div class="panel-field">
             <label for="dialect-select">{"Dialect"}</label>
             <select id="dialect-select" onchange={on_dialect_change(dispatch)}>
-                {render_dialect_options(user)}
+                {render_dialect_options(user, voices)}
             </select>
             <div class="field-help field-help--info">{"Regional variety affects accent, vocabulary, and expressions"}</div>
         </div>
@@ -114,7 +126,7 @@ fn render_language_section(props: &SettingsProps) -> Html {
             <div class="panel-section-description">{"Choose your target language and regional variety"}</div>
             <div class="field-group">
                 {render_language_field(&props.user, props.dispatch.clone())}
-                {render_dialect_field(&props.user, props.dispatch.clone())}
+                {render_dialect_field(&props.user, &props.voices, props.dispatch.clone())}
                 {render_experimental_dialects_toggle(props.user.show_experimental_dialects, props.dispatch.clone())}
             </div>
         </div>
@@ -376,12 +388,14 @@ mod tests {
         let dispatch = Callback::from(|_| ());
         let first = SettingsProps {
             user: user.clone(),
+            voices: Rc::default(),
             is_admin: false,
             dispatch: dispatch.clone(),
             on_log_out: Callback::from(|_| ()),
         };
         let second = SettingsProps {
             user,
+            voices: Rc::default(),
             is_admin: false,
             dispatch,
             on_log_out: Callback::from(|_| ()),

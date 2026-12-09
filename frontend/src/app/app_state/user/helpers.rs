@@ -112,8 +112,8 @@ pub fn add_score(current: u8, delta: i8) -> u8 {
 pub fn cycle_dialect(state: &UserState) -> Dialect {
     let dialects = state.current_dialects();
     let current = state.current_dialect();
-    match dialects.iter().position(|df| df.dialect == current) {
-        Some(idx) => dialects[(idx + 1) % dialects.len()].dialect,
+    match dialects.iter().position(|&dialect| dialect == current) {
+        Some(idx) => dialects[(idx + 1) % dialects.len()],
         None => current,
     }
 }

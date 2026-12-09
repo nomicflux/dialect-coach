@@ -7,16 +7,13 @@ use crate::agent_service::AgentService;
 use crate::crypto;
 use crate::crypto::jwt::Expiry;
 
-async fn sign_in_user(
-    state: &AppState,
-    user_id: Uuid,
-) -> Result<(User, UserState, String), String> {
+async fn sign_in_user(state: &AppState, user_id: Uuid) -> SignInResult {
     let user = load_user(state, user_id).await?;
     let mut user_state = load_user_state(state, user_id).await?;
     user_state.is_admin = user.is_admin;
     let token = crypto::jwt::generate_token(user_id)
         .map_err(|e| format!("Failed to generate token: {}", e))?;
-    Ok((user, user_state, token))
+    Ok((user, user_state, token, (*state.voices).clone()))
 }
 
 async fn load_user(state: &AppState, user_id: Uuid) -> Result<User, String> {

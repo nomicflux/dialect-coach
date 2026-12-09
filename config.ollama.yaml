@@ -5,6 +5,9 @@ server:
 persistence:
   db_path: "data/dialect-coach.db"
 
+qdrant:
+  enabled: false
+
 llm:
   default_provider: local
   providers:
@@ -23,10 +26,86 @@ llm:
 
 tts:
   eleven_labs:
+    enabled: false
     url: "https://api.elevenlabs.io/v1/"
     model: "eleven_multilingual_v2"
   azure:
     region: "eastus"
+  # Filling an option gives that dialect that voice: elevenlabs takes a voice ID,
+  # azure a voice name, each with the gender it presents (male_presenting or
+  # female_presenting). An option left null gives the dialect no voice from that
+  # provider. Fill them in config/local.yaml (see SETUP.md).
+  voices:
+    spanish_mexican:
+      elevenlabs: { name: "hHjbwzYZW17oh0p05AKv", gender: female_presenting }
+      azure: null
+    spanish_castilian: { elevenlabs: null, azure: null }
+    spanish_argentinian:
+      elevenlabs: { name: "XmoCtjPCefjeLDu0eMSl", gender: male_presenting }
+      azure: { name: "es-AR-ElenaNeural", gender: female_presenting }
+    spanish_cuban:
+      elevenlabs: { name: "1hB7zCGWj11SeMuBseeI", gender: male_presenting }
+      azure: { name: "es-CU-BelkysNeural", gender: female_presenting }
+    spanish_chilean: { elevenlabs: null, azure: null }
+    spanish_colombian:
+      elevenlabs: { name: "86V9x9hrQds83qf7zaGn", gender: female_presenting }
+      azure: { name: "es-CO-SalomeNeural", gender: female_presenting }
+    spanish_andalusian: { elevenlabs: null, azure: null }
+    arabic_egyptian:
+      elevenlabs: { name: "LXrTqFIgiubkrMkwvOUr", gender: male_presenting }
+      azure: { name: "ar-EG-SalmaNeural", gender: female_presenting }
+    arabic_levantine:
+      elevenlabs: { name: "4wf10lgibMnboGJGCLrP", gender: female_presenting }
+      azure: { name: "ar-LB-LaylaNeural", gender: female_presenting }
+    arabic_gulf:
+      elevenlabs: null
+      azure: { name: "ar-SA-ZariyahNeural", gender: female_presenting }
+    arabic_maghrebi: { elevenlabs: null, azure: null }
+    arabic_iraqi: { elevenlabs: null, azure: null }
+    arabic_msa: { elevenlabs: null, azure: null }
+    french_quebecois:
+      elevenlabs: { name: "j9RedbMRSNQ74PyikQwD", gender: female_presenting }
+      azure: { name: "fr-CA-SylvieNeural", gender: female_presenting }
+    french_parisian: { elevenlabs: null, azure: null }
+    french_african:
+      elevenlabs: { name: "FgHDn7bpgpKqz7QttoyC", gender: male_presenting }
+      azure: null
+    english_general_american: { elevenlabs: null, azure: null }
+    english_rp: { elevenlabs: null, azure: null }
+    english_australian: { elevenlabs: null, azure: null }
+    english_irish: { elevenlabs: null, azure: null }
+    english_scottish: { elevenlabs: null, azure: null }
+    english_south_african: { elevenlabs: null, azure: null }
+    japanese_tokyo:
+      elevenlabs: { name: "Mv8AjrYZCBkdsmDHNwcB", gender: male_presenting }
+      azure: null
+    japanese_kansai:
+      elevenlabs: { name: "nHEVPT3LS1V37bXZNr82", gender: male_presenting }
+      azure: null
+    japanese_tohoku: { elevenlabs: null, azure: null }
+    japanese_kyushu: { elevenlabs: null, azure: null }
+    japanese_hokkaido: { elevenlabs: null, azure: null }
+    malay_jakarta: { elevenlabs: null, azure: null }
+    malay_johor_riau: { elevenlabs: null, azure: null }
+    turkish_istanbul: { elevenlabs: null, azure: null }
+    turkish_cypriot: { elevenlabs: null, azure: null }
+    swahili_nairobi: { elevenlabs: null, azure: null }
+    swahili_kiunguja: { elevenlabs: null, azure: null }
+    persian_tehrani: { elevenlabs: null, azure: null }
+    persian_dari: { elevenlabs: null, azure: null }
+    persian_tajik: { elevenlabs: null, azure: null }
+    mandarin_putonghua: { elevenlabs: null, azure: null }
+    mandarin_taiwanese: { elevenlabs: null, azure: null }
+    mandarin_beijing: { elevenlabs: null, azure: null }
+    zulu_standard: { elevenlabs: null, azure: null }
+    xhosa_standard: { elevenlabs: null, azure: null }
+    vietnamese_northern: { elevenlabs: null, azure: null }
+    vietnamese_central: { elevenlabs: null, azure: null }
+    vietnamese_southern: { elevenlabs: null, azure: null }
+    thai_central: { elevenlabs: null, azure: null }
+    thai_northern: { elevenlabs: null, azure: null }
+    thai_isan: { elevenlabs: null, azure: null }
+    thai_southern: { elevenlabs: null, azure: null }
 
 rate_limits:
   response_calls: 100

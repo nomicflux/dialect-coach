@@ -1,3 +1,4 @@
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::models::dialect::dialect_features;
 use dialect_coach_shared::models::{Message, User};
 use log::error;
@@ -22,6 +23,8 @@ pub enum AppStateAction {
     Speak(Message),
     /// The signed-in user and their session token.
     SetUser(User, String),
+    /// The voices the server is configured with.
+    SetVoices(TtsVoices),
     ClearUser,
     CreateSession(Uuid),
     DestroySession,
@@ -61,6 +64,7 @@ pub struct AppState {
     pub current_user: Option<User>,
     /// Kept in memory so a tab can renew its sign-in after the cookie expires.
     pub session_token: Option<String>,
+    pub voices: Rc<TtsVoices>,
     pub connection: Connection,
     pub tts_service: Option<Rc<CloudTtsService>>,
     pub translation_service: Rc<TranslationService>,
@@ -83,6 +87,7 @@ impl PartialEq for AppState {
             && self.error_message == other.error_message
             && self.current_user == other.current_user
             && self.session_token == other.session_token
+            && self.voices == other.voices
             && self.connection == other.connection
             && match (&self.tts_service, &other.tts_service) {
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -110,6 +115,7 @@ impl Default for AppState {
             error_message: None,
             current_user: None,
             session_token: None,
+            voices: Rc::default(),
             tts_service: Some(Rc::new(CloudTtsService::new(connection.clone()))),
             translation_service: Rc::new(TranslationService::new(connection.clone())),
             grammar_service: Rc::new(GrammarService::new(connection.clone())),
@@ -130,7 +136,7 @@ impl AppState {
 
     fn speak(&self, msg: &Message) {
         let dialect = msg.metadata.dialect;
-        if !dialect_features(dialect).has_tts() {
+        if !dialect_features(dialect, &self.voices).has_tts() {
             return;
         }
         let tts_service = self.tts_service.clone();
@@ -176,6 +182,7 @@ impl AppState {
             SetConnectionState(state) => self.connection_state = state,
             Speak(msg) => self.speak(&msg),
             SetUser(user, token) => self.signed_in(Some((user, token))),
+            SetVoices(voices) => self.voices = Rc::new(voices),
             ClearUser => self.signed_in(None),
             CreateSession(uuid) => self.session_id = Some(uuid),
             DestroySession => self.session_id = None,

@@ -4,7 +4,8 @@ use dialect_coach_backend::{
     qdrant_service::QdrantService, rag_config::RAGConfig, test_utils::TestStats,
     test_utils::run_self_chat_test,
 };
-use dialect_coach_shared::{Dialect, Formality};
+use dialect_coach_shared::config::{CONFIG_PATH, TtsVoices, load_config};
+use dialect_coach_shared::{Dialect, Formality, dialect_features};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -16,44 +17,40 @@ async fn main() -> Result<()> {
         .init();
 
     println!("Initializing services...");
-    let config = dialect_coach_shared::config::load_config("config.yaml")
-        .expect("Failed to load config.yaml");
+    let config = load_config(CONFIG_PATH).expect("Failed to load config/config.yaml");
     let url = std::env::var("QDRANT_URL")?;
     let api_key = std::env::var("QDRANT_API_KEY")?;
     let qdrant = Arc::new(QdrantService::new(&url, &api_key).await?);
     let embeddings = Arc::new(EmbeddingService::new()?);
-    let agent = AgentService::from_config(&config.llm, qdrant.clone(), embeddings.clone())?;
+    let agent = AgentService::from_config(&config.llm, Some(qdrant.clone()), embeddings.clone())?;
 
     println!("Starting RAG configuration tests...\n");
+    let results = run_tests(&agent, &qdrant, &embeddings, &config.tts.voices).await?;
+    print_summary(&results);
 
-    let configs = get_test_configs();
-    let dialects = get_test_dialects();
+    Ok(())
+}
 
+/// Every test configuration on every test dialect, in order.
+async fn run_tests(
+    agent: &AgentService,
+    qdrant: &QdrantService,
+    embeddings: &EmbeddingService,
+    voices: &TtsVoices,
+) -> Result<Vec<TestStats>> {
     let mut results = Vec::new();
-
-    for config in &configs {
-        for (dialect, formality, seed) in &dialects {
-            print_test_header(config, dialect);
-
-            let stats = run_self_chat_test(
-                &agent,
-                &qdrant,
-                &embeddings,
-                *config,
-                *dialect,
-                *formality,
-                seed,
-            )
-            .await?;
-
+    for config in get_test_configs() {
+        for (dialect, formality, seed) in get_test_dialects() {
+            print_test_header(&config, &dialect);
+            let features = dialect_features(dialect, voices);
+            let stats =
+                run_self_chat_test(agent, qdrant, embeddings, config, features, formality, seed)
+                    .await?;
             print_test_result(&stats);
             results.push(stats);
         }
     }
-
-    print_summary(&results);
-
-    Ok(())
+    Ok(results)
 }
 
 fn get_test_configs() -> Vec<RAGConfig> {

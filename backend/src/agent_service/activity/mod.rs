@@ -8,7 +8,10 @@ use super::{
     util::normalize_json_response,
 };
 use anyhow::{Result, ensure};
-use dialect_coach_shared::{ActivityDefinition, AgentUsage, GenerateActivityRequest, LearningGoal};
+use dialect_coach_shared::config::TtsVoices;
+use dialect_coach_shared::{
+    ActivityDefinition, AgentUsage, ConversationContext, GenerateActivityRequest, LearningGoal,
+};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AuthoredActivity {
@@ -19,8 +22,7 @@ struct AuthoredActivity {
     goals: Vec<String>,
 }
 
-fn parse(text: &str, request: &GenerateActivityRequest) -> Result<ActivityDefinition> {
-    let authored: AuthoredActivity = serde_json::from_str(&normalize_json_response(text))?;
+fn validate(authored: &AuthoredActivity) -> Result<()> {
     ensure!(
         [
             &authored.title,
@@ -36,6 +38,12 @@ fn parse(text: &str, request: &GenerateActivityRequest) -> Result<ActivityDefini
         !authored.goals.is_empty() && authored.goals.iter().all(|g| !g.trim().is_empty()),
         "Activity needs nonempty goals"
     );
+    Ok(())
+}
+
+fn parse(text: &str, request: &GenerateActivityRequest) -> Result<ActivityDefinition> {
+    let authored: AuthoredActivity = serde_json::from_str(&normalize_json_response(text))?;
+    validate(&authored)?;
     Ok(ActivityDefinition {
         activity_id: uuid::Uuid::new_v4(),
         title: authored.title,
@@ -54,11 +62,11 @@ fn parse(text: &str, request: &GenerateActivityRequest) -> Result<ActivityDefini
     })
 }
 
-pub async fn generate(
+fn precondition_error(
     agent: &dyn CompletionAgent,
     request: &GenerateActivityRequest,
-) -> (Result<ActivityDefinition>, Vec<AgentUsage>) {
-    if request
+) -> Option<anyhow::Error> {
+    let mismatch = request
         .context
         .branch_id
         .is_some_and(|id| id != request.branch_id)
@@ -66,23 +74,20 @@ pub async fn generate(
             .context
             .activity
             .as_ref()
-            .is_some_and(|a| a.branch_id != request.branch_id)
-    {
-        return (
-            Err(anyhow::anyhow!("Activity branch identity mismatch")),
-            vec![],
-        );
+            .is_some_and(|a| a.branch_id != request.branch_id);
+    if mismatch {
+        return Some(anyhow::anyhow!("Activity branch identity mismatch"));
     }
-    if !agent.supports_temperature() {
-        return (
-            Err(anyhow::anyhow!(
-                "Activity creation requires a planning integration that can transmit temperature 0.7"
-            )),
-            vec![],
-        );
-    }
+    (!agent.supports_temperature()).then(|| {
+        anyhow::anyhow!(
+            "Activity creation requires a planning integration that can transmit temperature 0.7"
+        )
+    })
+}
+
+fn authoring_prompt(request: &GenerateActivityRequest) -> String {
     let context = &request.context;
-    let prompt = serde_json::json!({
+    serde_json::json!({
         "description": request.description, "dialect": context.dialect,
         "script": context.language_option, "formality": context.formality,
         "teaching_mode": context.teaching_mode, "proficiency": context.language_level,
@@ -94,10 +99,13 @@ pub async fn generate(
         })),
         "learning_context": { "mistakes": context.past_mistakes, "explained": context.past_explained, "translated": context.past_translated, "exploratory": context.past_exploratory },
         "dialogue": context.context_messages.iter().map(|m| serde_json::json!({"speaker": if m.is_agent() { "partner" } else { "learner" }, "text": m.as_str()})).collect::<Vec<_>>()
-    }).to_string();
+    }).to_string()
+}
+
+fn authoring_preamble(context: &ConversationContext, voices: &TtsVoices) -> String {
     let language_instruction =
         super::language_instructions::build_language_instruction(&context.language_option);
-    let dialect = dialect_coach_shared::dialect_features(context.dialect);
+    let dialect = dialect_coach_shared::dialect_features(context.dialect, voices);
     let speaker = speaker_desc(
         &context.dialect,
         &context.formality,
@@ -115,25 +123,40 @@ pub async fn generate(
         "\nWrite learner_brief and every goal in {}.",
         context.dialect.name()
     ));
-    let format = CompletionFormat::Structured(schemars::schema_for!(AuthoredActivity));
+    preamble
+}
+
+async fn complete(
+    agent: &dyn CompletionAgent,
+    preamble: &str,
+    prompt: &str,
+) -> (Result<String>, Vec<AgentUsage>) {
+    let completion = CompletionRequest {
+        format: CompletionFormat::Structured(schemars::schema_for!(AuthoredActivity)),
+        preamble,
+        prompt,
+        history: &[],
+        max_tokens: 4096,
+        temperature: 0.7,
+    };
+    retry_completion_call(agent, &completion, 3).await
+}
+
+async fn author(
+    agent: &dyn CompletionAgent,
+    request: &GenerateActivityRequest,
+    prompt: &str,
+    mut preamble: String,
+) -> (Result<ActivityDefinition>, Vec<AgentUsage>) {
     let mut usage = vec![];
     for attempt in 0..2 {
-        let completion = CompletionRequest {
-            format: format.clone(),
-            preamble: &preamble,
-            prompt: &prompt,
-            history: &[],
-            max_tokens: 4096,
-            temperature: 0.7,
-        };
-        let (result, calls) = retry_completion_call(agent, &completion, 3).await;
+        let (result, calls) = complete(agent, &preamble, prompt).await;
         usage.extend(calls);
         let text = match result {
             Ok(text) => text,
             Err(error) => return (Err(error), usage),
         };
-        let result = parse(&text, request);
-        match result {
+        match parse(&text, request) {
             Ok(activity) => return (Ok(activity), usage),
             Err(error) if attempt == 0 => preamble.push_str(&format!(
                 "\nPrevious attempt failed: {error}. Return the required JSON."
@@ -142,6 +165,24 @@ pub async fn generate(
         }
     }
     unreachable!()
+}
+
+pub async fn generate(
+    agent: &dyn CompletionAgent,
+    request: &GenerateActivityRequest,
+    voices: &TtsVoices,
+) -> (Result<ActivityDefinition>, Vec<AgentUsage>) {
+    if let Some(error) = precondition_error(agent, request) {
+        return (Err(error), vec![]);
+    }
+    let prompt = authoring_prompt(request);
+    author(
+        agent,
+        request,
+        &prompt,
+        authoring_preamble(&request.context, voices),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -186,13 +227,18 @@ mod tests {
             })
         }
     }
-    #[tokio::test]
-    async fn shared_language_instructions_reach_authoring_request() {
+    type Case = (
+        dialect_coach_shared::Dialect,
+        Option<dialect_coach_shared::LanguageOption>,
+        dialect_coach_shared::Formality,
+        dialect_coach_shared::LanguageLevel,
+    );
+    fn cases() -> [Case; 3] {
         use dialect_coach_shared::{
             ArabicScript, CefrLevel, Dialect, Formality, JapaneseScript, JlptLevel, LanguageLevel,
             LanguageOption,
         };
-        let cases = [
+        [
             (
                 Dialect::JapaneseTokyo,
                 Some(LanguageOption::Japanese(JapaneseScript::KanjiWithRuby)),
@@ -211,53 +257,92 @@ mod tests {
                 Formality::ProfessionalCasual,
                 LanguageLevel::Cefr(CefrLevel::B2),
             ),
-        ];
-        for (dialect, script, formality, level) in cases {
-            let state = dialect_coach_shared::UserState::new(uuid::Uuid::new_v4());
-            let mut context = state.build_action_context(vec![]);
-            context.dialect = dialect;
-            context.language_option = script;
-            context.formality = formality;
-            context.language_level = level;
-            let request = GenerateActivityRequest {
-                user_id: state.user_id,
-                branch_id: state.active_branch_id,
-                description: None,
-                context,
-            };
+        ]
+    }
+    fn request_for((dialect, script, formality, level): Case) -> GenerateActivityRequest {
+        let state = dialect_coach_shared::UserState::new(uuid::Uuid::new_v4());
+        let mut context = state.build_action_context(vec![]);
+        context.dialect = dialect;
+        context.language_option = script;
+        context.formality = formality;
+        context.language_level = level;
+        GenerateActivityRequest {
+            user_id: state.user_id,
+            branch_id: state.active_branch_id,
+            description: None,
+            context,
+        }
+    }
+    fn assert_payload(prompt: &str, (dialect, script, formality, level): Case) {
+        let payload: serde_json::Value = serde_json::from_str(prompt).unwrap();
+        assert_eq!(payload["dialect"], serde_json::json!(dialect));
+        assert_eq!(payload["script"], serde_json::json!(script));
+        assert_eq!(payload["formality"], serde_json::json!(formality));
+        assert_eq!(payload["proficiency"], serde_json::json!(level));
+    }
+    fn assert_speaker_and_script(preamble: &str, (dialect, script, formality, _): Case) {
+        let features = dialect_coach_shared::dialect_features(dialect, &TtsVoices::default());
+        assert!(preamble.contains(&speaker_desc(
+            &dialect,
+            &formality,
+            &extract_gender_from_dialect(&features)
+        )));
+        assert!(
+            preamble.contains(
+                &super::super::language_instructions::build_language_instruction(&script)
+            )
+        );
+    }
+    fn assert_rules(preamble: &str, (_, _, formality, level): Case) {
+        assert!(preamble.contains(mimic_instruction(false)));
+        assert!(preamble.contains(&formality_instruction(formality, false)));
+        assert_eq!(
+            preamble.matches(activity_level_instruction(level)).count(),
+            1
+        );
+        assert!(preamble.contains(&proficiency_instruction(level)));
+        assert!(!preamble.contains("shown in the examples"));
+        assert!(!preamble.contains("\"response\""));
+        assert!(preamble.contains("Return only JSON with nonempty string fields title, shared_context, learner_brief, partner_brief, and goals as a nonempty array of strings."));
+    }
+    #[tokio::test]
+    async fn shared_language_instructions_reach_authoring_request() {
+        for case in cases() {
             let author = Author {
                 calls: Mutex::new(vec![]),
             };
-            let (result, _) = generate(&author, &request).await;
+            let (result, _) = generate(&author, &request_for(case), &TtsVoices::default()).await;
             assert!(result.is_ok());
             for (temperature, prompt, preamble) in author.calls.lock().unwrap().iter() {
-                let payload: serde_json::Value = serde_json::from_str(prompt).unwrap();
-                assert_eq!(payload["dialect"], serde_json::json!(dialect));
-                assert_eq!(payload["script"], serde_json::json!(script));
-                assert_eq!(payload["formality"], serde_json::json!(formality));
-                assert_eq!(payload["proficiency"], serde_json::json!(level));
+                assert_payload(prompt, case);
                 assert_eq!(*temperature, 0.7);
-                let features = dialect_coach_shared::dialect_features(dialect);
-                assert!(preamble.contains(&speaker_desc(
-                    &dialect,
-                    &formality,
-                    &extract_gender_from_dialect(&features)
-                )));
-                assert!(preamble.contains(
-                    &super::super::language_instructions::build_language_instruction(&script)
-                ));
-                assert!(preamble.contains(mimic_instruction(false)));
-                assert!(preamble.contains(&formality_instruction(formality, false)));
-                assert_eq!(
-                    preamble.matches(activity_level_instruction(level)).count(),
-                    1
-                );
-                assert!(preamble.contains(&proficiency_instruction(level)));
-                assert!(!preamble.contains("shown in the examples"));
-                assert!(!preamble.contains("\"response\""));
-                assert!(preamble.contains("Return only JSON with nonempty string fields title, shared_context, learner_brief, partner_brief, and goals as a nonempty array of strings."));
+                assert_speaker_and_script(preamble, case);
+                assert_rules(preamble, case);
             }
         }
+    }
+    fn assert_retry_call(
+        (temperature, prompt, preamble): &(f64, String, String),
+        level: dialect_coach_shared::LanguageLevel,
+    ) {
+        assert!(*temperature == 0.7 && prompt.contains("Cook something"));
+        assert!(preamble.contains("Write learner_brief and every goals string"));
+        assert!(preamble.contains(super::super::response::activity_level_instruction(level)));
+        assert!(
+            preamble
+                .contains("Keep partner-only facts, values and reasons solely in partner_brief")
+        );
+        assert!(
+            preamble.contains("never reveal them in title, shared_context, learner_brief or goals")
+        );
+        assert!(preamble.contains("Public goals must describe observable learner work, not disclose answers the learner must discover"));
+        assert!(preamble.contains(
+            "automatically requests a partner opening before the learner sends a message"
+        ));
+        assert!(preamble.contains(
+            "make partner_brief self-contained about what may be volunteered in the opening"
+        ));
+        assert!(preamble.contains("reveal only in response to relevant learner questions"));
     }
     #[tokio::test]
     async fn author_preserves_temperature_description_and_retry_usage() {
@@ -271,27 +356,13 @@ mod tests {
         let author = Author {
             calls: Mutex::new(vec![]),
         };
-        let (result, usage) = generate(&author, &request).await;
+        let (result, usage) = generate(&author, &request, &TtsVoices::default()).await;
         let activity = result.unwrap();
         assert_eq!(activity.goals[0].dialect, request.context.dialect);
         assert_eq!(activity.goals[0].completed, None);
         assert_eq!(usage.len(), 2);
-        assert!(
-            author
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(temperature, prompt, preamble)| *temperature == 0.7
-                    && prompt.contains("Cook something")
-                    && preamble.contains("Write learner_brief and every goals string")
-                    && preamble.contains(super::super::response::activity_level_instruction(request.context.language_level))
-                    && preamble.contains("Keep partner-only facts, values and reasons solely in partner_brief")
-                    && preamble.contains("never reveal them in title, shared_context, learner_brief or goals")
-                    && preamble.contains("Public goals must describe observable learner work, not disclose answers the learner must discover")
-                    && preamble.contains("automatically requests a partner opening before the learner sends a message")
-                    && preamble.contains("make partner_brief self-contained about what may be volunteered in the opening")
-                    && preamble.contains("reveal only in response to relevant learner questions"))
-        );
+        for call in author.calls.lock().unwrap().iter() {
+            assert_retry_call(call, request.context.language_level);
+        }
     }
 }

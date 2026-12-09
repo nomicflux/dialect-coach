@@ -1,8 +1,8 @@
 use super::user_state;
 use crate::{AppState, agent_service::analysis::AnalysisRequestParams};
 use dialect_coach_shared::{
-    ActivityDefinition, AgentAnalysis, AgentUsageStats, EvaluateActivityRequest,
-    GenerateActivityRequest, TeachingMode, UsageStats,
+    ActivityDefinition, AgentAnalysis, AgentUsageStats, ConversationContext,
+    EvaluateActivityRequest, GenerateActivityRequest, TeachingMode, UsageStats,
 };
 
 pub(super) fn check_analysis_quota(state: &AppState, usage: &UsageStats) -> anyhow::Result<()> {
@@ -24,9 +24,12 @@ pub async fn generate(
         user_state::check_rate_limits(state, request.user_id, TeachingMode::Immersive, false)
             .await
             .map_err(|e| e.to_string())?;
-    let (result, response_usage) =
-        crate::agent_service::activity::generate(state.agent.planning_agent.as_ref(), &request)
-            .await;
+    let (result, response_usage) = crate::agent_service::activity::generate(
+        state.agent.planning_agent.as_ref(),
+        &request,
+        &state.voices,
+    )
+    .await;
     user_state::update_and_save_usage(
         state,
         request.user_id,
@@ -42,32 +45,42 @@ pub async fn generate(
     result.map_err(|e| e.to_string())
 }
 
+async fn load_usage(state: &AppState, user_id: uuid::Uuid) -> Result<UsageStats, String> {
+    let usage = state
+        .user_persistence
+        .load_usage_stats(user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(usage.unwrap_or_default())
+}
+
+fn evaluation_params<'a>(
+    context: &'a ConversationContext,
+    empty: &'a String,
+    allowed: bool,
+) -> AnalysisRequestParams<'a> {
+    AnalysisRequestParams {
+        allowed,
+        activity: Some(context),
+        dialect: context.dialect,
+        msg: empty,
+        mistakes: &[],
+        explained: &[],
+        translated: &[],
+        exploratory: &[],
+        language_option: &context.language_option,
+    }
+}
+
 pub async fn evaluate(
     state: &AppState,
     request: EvaluateActivityRequest,
 ) -> Result<AgentAnalysis, String> {
-    let usage = state
-        .user_persistence
-        .load_usage_stats(request.user_id)
-        .await
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
+    let usage = load_usage(state, request.user_id).await?;
     let empty = String::new();
-    let context = &request.context;
-    let (result, analysis_usage) = state
-        .agent
-        .generate_analysis(AnalysisRequestParams {
-            allowed: check_analysis_quota(state, &usage).is_ok(),
-            activity: Some(context),
-            dialect: context.dialect,
-            msg: &empty,
-            mistakes: &[],
-            explained: &[],
-            translated: &[],
-            exploratory: &[],
-            language_option: &context.language_option,
-        })
-        .await;
+    let allowed = check_analysis_quota(state, &usage).is_ok();
+    let params = evaluation_params(&request.context, &empty, allowed);
+    let (result, analysis_usage) = state.agent.generate_analysis(params).await;
     user_state::update_and_save_usage(
         state,
         request.user_id,

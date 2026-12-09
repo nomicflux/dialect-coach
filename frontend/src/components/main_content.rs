@@ -5,8 +5,8 @@ use crate::app::app_helpers::render_message_undo_notification;
 use crate::app::app_state::callbacks::on_replay_message;
 use crate::app::app_state::user::{BranchAction, UserDomainAction};
 use crate::app::app_state::{
-    AppState, LearningAction, SessionAction, SessionState, SettingsAction, UIState, UIStateAction,
-    UserStateGamificationExt,
+    ActivityUi, AppState, LearningAction, SessionAction, SessionState, SettingsAction, UIState,
+    UIStateAction, UserStateGamificationExt,
 };
 use crate::app::user_state_callbacks::{
     on_create_branch, on_delete_message_callback, on_undo_message_callback,
@@ -15,8 +15,8 @@ use crate::components::message_bubble::font_class;
 use crate::components::ruby_text::render_text_with_ruby;
 use crate::components::study_drawer_content::DrawerTab;
 use crate::components::{
-    ChatWindow, Drawer, DynamicIsland, InputBox, LearningItemsFlash, SelectionModal,
-    SelectionResult, StudyDrawerContent, TranslateSelectionButton,
+    ChatWindow, Drawer, DynamicIsland, InputBox, LearningGoalsPanel, LearningItemsFlash,
+    SelectionModal, SelectionResult, StudyDrawerContent, TranslateSelectionButton,
     translate_selection_button::SelectionAction,
 };
 use crate::keyboard_shortcuts::{ShortcutAction, default_shortcuts, matches_binding};
@@ -580,7 +580,7 @@ fn render_chat(ctx: &MainContext, callbacks: &MainCallbacks) -> Html {
     let ui_state = &ctx.props.ui_state;
     let session = &ctx.props.session;
     html! {
-        <ChatWindow user={ctx.user.clone()} is_loading={app_state.is_loading}
+        <ChatWindow user={ctx.user.clone()} voices={app_state.voices.clone()} is_loading={app_state.is_loading}
             on_replay_message={Some(on_replay_message(app_state.clone()))}
             on_delete_message={Some(on_delete_message_callback(ui_state.clone(), ctx.user.clone(), ctx.dispatch.clone()))}
             on_create_branch={Some(on_create_branch(ctx.dispatch.clone()))}
@@ -619,7 +619,7 @@ fn render_drawer(ctx: &MainContext, callbacks: &MainCallbacks) -> Html {
             if creating { {render_activity_create(ctx)} }
             else if ui_state.activity_editor.is_some() { {render_activity_editor(ctx, callbacks.drawer.close.clone())} } else {
             <StudyDrawerContent active_tab={*callbacks.drawer.active_tab} on_tab_change={callbacks.drawer.change.clone()}
-                user={ctx.user.clone()} is_admin={app_state.current_user.as_ref().map(|u| u.is_admin).unwrap_or(false)} dispatch={ctx.dispatch.clone()}
+                user={ctx.user.clone()} voices={app_state.voices.clone()} is_admin={app_state.current_user.as_ref().map(|u| u.is_admin).unwrap_or(false)} dispatch={ctx.dispatch.clone()}
                 branches={ctx.history.branches.clone()} active_branch_id={ctx.user.active_branch_id} messages={ctx.history.messages.clone()}
                 learning_goals={ctx.data.goals.clone()} on_add_goal={callbacks.goals.0.clone()} on_delete_goal={callbacks.goals.1.clone()}
                 on_switch_branch={Some(callbacks.branches.0.clone())} on_delete_branch={Some(callbacks.branches.1.clone())}
@@ -671,6 +671,47 @@ fn focus_activity_control(id: &str) {
     }
 }
 
+fn activity_state(ctx: &MainContext, branch_id: Uuid) -> ActivityUi {
+    ctx.props
+        .ui_state
+        .activities
+        .get(&branch_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn edit_callback(ctx: &MainContext, branch_id: Uuid, id: Option<Uuid>) -> Callback<()> {
+    let ui = ctx.props.ui_state.clone();
+    Callback::from(move |_| {
+        if let Some(id) = id {
+            ui.dispatch(UIStateAction::ActivityEditor(branch_id, id));
+        }
+    })
+}
+
+fn end_callback(ctx: &MainContext, branch_id: Uuid, id: Option<Uuid>) -> Callback<()> {
+    let (session, ui) = (ctx.props.session.clone(), ctx.props.ui_state.clone());
+    Callback::from(move |_| {
+        if let Some(id) = id {
+            crate::app::activity::end(&session, &ui, branch_id, id);
+        }
+    })
+}
+
+fn retry_callbacks(ctx: &MainContext, branch_id: Uuid) -> (Callback<()>, Callback<()>) {
+    let (app, session, ui) = (
+        ctx.props.app_state.clone(),
+        ctx.props.session.clone(),
+        ctx.props.ui_state.clone(),
+    );
+    let retry_open =
+        Callback::from(move |_| crate::app::activity::open(&app, &session, &ui, branch_id));
+    let ui = ctx.props.ui_state.clone();
+    let retry_check =
+        Callback::from(move |_| ui.dispatch(UIStateAction::ActivityRetryCheck(branch_id)));
+    (retry_open, retry_check)
+}
+
 fn render_activity(ctx: &MainContext) -> Html {
     use crate::components::activity_control::ActivityControl;
     let branch_id = ctx.user.active_branch_id;
@@ -680,40 +721,15 @@ fn render_activity(ctx: &MainContext) -> Html {
         .filter(|s| s.is_active())
         .cloned();
     let id = activity.as_ref().map(|s| s.definition.activity_id);
-    let state = ctx
-        .props
-        .ui_state
-        .activities
-        .get(&branch_id)
-        .cloned()
-        .unwrap_or_default();
+    let state = activity_state(ctx, branch_id);
     let ui = ctx.props.ui_state.clone();
     let on_start = Callback::from(move |_| ui.dispatch(UIStateAction::ActivityCreate(branch_id)));
     let ui = ctx.props.ui_state.clone();
     let on_expand =
         Callback::from(move |open| ui.dispatch(UIStateAction::ActivityExpanded(branch_id, open)));
-    let ui = ctx.props.ui_state.clone();
-    let on_edit = Callback::from(move |_| {
-        if let Some(id) = id {
-            ui.dispatch(UIStateAction::ActivityEditor(branch_id, id));
-        }
-    });
-    let (session, ui) = (ctx.props.session.clone(), ctx.props.ui_state.clone());
-    let on_end = Callback::from(move |_| {
-        if let Some(id) = id {
-            crate::app::activity::end(&session, &ui, branch_id, id);
-        }
-    });
-    let (app, session, ui) = (
-        ctx.props.app_state.clone(),
-        ctx.props.session.clone(),
-        ctx.props.ui_state.clone(),
-    );
-    let on_retry_open =
-        Callback::from(move |_| crate::app::activity::open(&app, &session, &ui, branch_id));
-    let ui = ctx.props.ui_state.clone();
-    let on_retry_check =
-        Callback::from(move |_| ui.dispatch(UIStateAction::ActivityRetryCheck(branch_id)));
+    let on_edit = edit_callback(ctx, branch_id, id);
+    let on_end = end_callback(ctx, branch_id, id);
+    let (on_retry_open, on_retry_check) = retry_callbacks(ctx, branch_id);
     html! { <ActivityControl {activity} language_option={ctx.user.current_language_option()} {state} {on_start} {on_expand} {on_edit} {on_end} {on_retry_open} {on_retry_check} /> }
 }
 
@@ -734,73 +750,61 @@ fn render_activity_create(ctx: &MainContext) -> Html {
     html! { <ActivityCreateForm {state} {on_description} on_generate={crate::app::activity::generate(ctx.props.app_state.clone(), ctx.props.session.clone(), ctx.props.ui_state.clone())} /> }
 }
 
-fn render_activity_editor(ctx: &MainContext, close: Callback<()>) -> Html {
-    use crate::app::app_state::GoalTarget;
-    use crate::components::LearningGoalsPanel;
-    let Some((branch_id, activity_id)) = ctx.props.ui_state.activity_editor else {
-        return html! {};
-    };
-    let Some(activity) = ctx
+fn editing_activity(ctx: &MainContext) -> Option<(Uuid, &dialect_coach_shared::ActivitySnapshot)> {
+    let (branch_id, activity_id) = ctx.props.ui_state.activity_editor?;
+    let activity = ctx
         .user
         .current_activity(branch_id)
-        .filter(|s| s.is_active() && s.definition.activity_id == activity_id)
-    else {
-        return html! {};
-    };
+        .filter(|s| s.is_active() && s.definition.activity_id == activity_id)?;
+    Some((branch_id, activity))
+}
+
+type GoalCallbacks = (Callback<String>, Callback<usize>, Callback<(usize, String)>);
+
+fn goal_action<T: 'static>(
+    dispatch: &Callback<UserDomainAction>,
+    make: impl Fn(T) -> LearningAction + 'static,
+) -> Callback<T> {
+    let dispatch = dispatch.clone();
+    Callback::from(move |input| dispatch.emit(UserDomainAction::Learning(make(input))))
+}
+
+fn goal_callbacks(ctx: &MainContext, branch_id: Uuid, activity_id: Uuid) -> GoalCallbacks {
+    use crate::app::app_state::GoalTarget;
     let target = GoalTarget::Activity {
         branch_id,
         activity_id,
     };
-    let (dispatch, add_target) = (ctx.dispatch.clone(), target.clone());
-    let on_add = Callback::from(move |text| {
-        dispatch.emit(UserDomainAction::Learning(LearningAction::AddGoal(
-            add_target.clone(),
-            text,
-        )))
-    });
-    let (dispatch, delete_target) = (ctx.dispatch.clone(), target.clone());
-    let on_delete = Callback::from(move |index| {
-        dispatch.emit(UserDomainAction::Learning(LearningAction::DeleteGoal(
-            delete_target.clone(),
-            index,
-        )))
-    });
-    let dispatch = ctx.dispatch.clone();
-    let on_edit = Callback::from(move |(index, text)| {
-        dispatch.emit(UserDomainAction::Learning(LearningAction::UpdateGoal(
-            target.clone(),
-            index,
-            text,
-        )))
-    });
-    let (session, ui) = (ctx.props.session.clone(), ctx.props.ui_state.clone());
-    let on_end = Callback::from(move |_| {
-        crate::app::activity::end(&session, &ui, branch_id, activity_id);
-    });
-    let status = ctx
-        .props
-        .ui_state
-        .activities
-        .get(&branch_id)
-        .cloned()
-        .unwrap_or_default();
-    let (app, session, ui) = (
-        ctx.props.app_state.clone(),
-        ctx.props.session.clone(),
-        ctx.props.ui_state.clone(),
-    );
-    let retry_open =
-        Callback::from(move |_| crate::app::activity::open(&app, &session, &ui, branch_id));
-    let ui = ctx.props.ui_state.clone();
-    let retry_check =
-        Callback::from(move |_| ui.dispatch(UIStateAction::ActivityRetryCheck(branch_id)));
+    let (add, delete, edit) = (target.clone(), target.clone(), target);
+    (
+        goal_action(&ctx.dispatch, move |text| {
+            LearningAction::AddGoal(add.clone(), text)
+        }),
+        goal_action(&ctx.dispatch, move |index| {
+            LearningAction::DeleteGoal(delete.clone(), index)
+        }),
+        goal_action(&ctx.dispatch, move |(index, text)| {
+            LearningAction::UpdateGoal(edit.clone(), index, text)
+        }),
+    )
+}
+
+fn render_activity_editor(ctx: &MainContext, close: Callback<()>) -> Html {
+    let Some((branch_id, activity)) = editing_activity(ctx) else {
+        return html! {};
+    };
+    let activity_id = activity.definition.activity_id;
+    let (on_add, on_delete, on_edit) = goal_callbacks(ctx, branch_id, activity_id);
+    let on_end = end_callback(ctx, branch_id, Some(activity_id));
+    let status = activity_state(ctx, branch_id);
+    let (retry_open, retry_check) = retry_callbacks(ctx, branch_id);
     html! { <div class={classes!("activity-editor", font_class(&ctx.user.current_language_option()))}>
         <p dir="auto">{render_text_with_ruby(&activity.definition.title)}</p>
         {crate::components::activity_control::render_activity_feedback(activity, &status, retry_open, retry_check)}
         <LearningGoalsPanel activity_id={Some(activity_id)} goals={activity.definition.goals.clone()} {on_add} {on_delete} on_edit={Some(on_edit)} heading={Some("Activity goals".to_string())} show_completion={true} />
         <div class="form-buttons">
             <button type="button" class="btn btn--primary" onclick={close.reform(|_| ())}>{"Done"}</button>
-            <button type="button" class="btn btn--ghost" onclick={on_end}>{"End activity"}</button>
+            <button type="button" class="btn btn--ghost" onclick={on_end.reform(|_| ())}>{"End activity"}</button>
         </div>
     </div> }
 }

@@ -220,7 +220,7 @@ async fn account(request: AccountRequest, state: &AppState, tx: &Tx) -> Reply {
 
 /// A successful sign-in registers this connection for the user's usage pushes.
 async fn signed_in(state: &AppState, tx: &Tx, result: SignInResult) -> Reply {
-    if let Ok((user, _, _)) = &result {
+    if let Ok((user, _, _, _)) = &result {
         registry::bind(&mut *state.connections.lock().await, tx, user.id);
     }
     Reply::SignedIn(Box::new(result))
@@ -245,40 +245,45 @@ async fn reattached(
 mod tests {
     use super::*;
 
-    // A single async worker makes blocking the networking runtime observable.
-    // Exercise the real embedding boundary, not an async sleep or a test worker.
-    #[tokio::test(flavor = "current_thread")]
-    async fn test_heartbeats_continue_during_embedding_and_reply_arrives_afterward() {
-        let embeddings = crate::embedding_service::EmbeddingService::new().unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let id = Uuid::new_v4();
-        let started = Instant::now();
-        let request = async move {
-            // Keep generation busy beyond the frontend's 15-second watchdog.
-            while started.elapsed() < Duration::from_secs(16) {
-                embeddings
-                    .embed_text("¿Hay parques cerca del departamento?")
-                    .await
-                    .unwrap();
-            }
-            send::send(
-                &tx,
-                &ServerMessage::Reply {
-                    id,
-                    body: Reply::Failed("test reply after embedding".to_string()),
-                },
-            );
-        };
-        let mut written = Vec::new();
-        let sink = futures_util::sink::unfold(&mut written, |written, message| {
-            written.push((Instant::now(), message));
-            std::future::ready(Ok::<_, std::convert::Infallible>(written))
-        });
-        tokio::join!(request, forward(sink, rx));
+    async fn embed_for_sixteen_seconds_then_reply(
+        embeddings: crate::embedding_service::EmbeddingService,
+        tx: UnboundedSender<String>,
+        id: Uuid,
+        started: Instant,
+    ) {
+        // Keep generation busy beyond the frontend's 15-second watchdog.
+        while started.elapsed() < Duration::from_secs(16) {
+            embeddings
+                .embed_text("¿Hay parques cerca del departamento?")
+                .await
+                .unwrap();
+        }
+        send::send(
+            &tx,
+            &ServerMessage::Reply {
+                id,
+                body: Reply::Failed("test reply after embedding".to_string()),
+            },
+        );
+    }
 
+    fn assert_last_frame_is_reply(written: &[(Instant, WsMessage)], id: Uuid) {
+        let (_, WsMessage::Text(last)) = written.last().expect("reply delivered") else {
+            panic!("expected text frame")
+        };
+        assert!(
+            matches!(serde_json::from_str::<ServerMessage>(last).unwrap(), ServerMessage::Reply { id: reply_id, .. } if reply_id == id)
+        );
+    }
+
+    fn assert_heartbeats_precede_reply(
+        written: &[(Instant, WsMessage)],
+        started: Instant,
+        id: Uuid,
+    ) {
         let mut previous = started;
         let mut heartbeats = 0;
-        for (received, frame) in &written {
+        for (received, frame) in written {
             assert!(
                 *received - previous < Duration::from_secs(15),
                 "heartbeat watchdog would expire"
@@ -296,12 +301,26 @@ mod tests {
                 other => panic!("unexpected frame: {other:?}"),
             }
         }
-        let (_, WsMessage::Text(last)) = written.last().expect("reply delivered") else {
-            panic!("expected text frame")
-        };
-        assert!(
-            matches!(serde_json::from_str::<ServerMessage>(last).unwrap(), ServerMessage::Reply { id: reply_id, .. } if reply_id == id)
-        );
+        assert_last_frame_is_reply(written, id);
+    }
+
+    // A single async worker makes blocking the networking runtime observable.
+    // Exercise the real embedding boundary, not an async sleep or a test worker.
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_heartbeats_continue_during_embedding_and_reply_arrives_afterward() {
+        let embeddings = crate::embedding_service::EmbeddingService::new().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let id = Uuid::new_v4();
+        let started = Instant::now();
+        let request = embed_for_sixteen_seconds_then_reply(embeddings, tx, id, started);
+        let mut written = Vec::new();
+        let sink = futures_util::sink::unfold(&mut written, |written, message| {
+            written.push((Instant::now(), message));
+            std::future::ready(Ok::<_, std::convert::Infallible>(written))
+        });
+        tokio::join!(request, forward(sink, rx));
+
+        assert_heartbeats_precede_reply(&written, started, id);
     }
 
     #[tokio::test]

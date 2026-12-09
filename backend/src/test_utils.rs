@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
-use dialect_coach_shared::models::dialect::dialect_features;
-use dialect_coach_shared::{Dialect, Formality, TeachingMode};
+use dialect_coach_shared::{
+    CefrLevel, Dialect, DialectWithFeatures, Formality, LanguageLevel, TeachingMode, UserGender,
+};
 use rig::completion::{
     Message as RigMessage, message::AssistantContent, message::Text, message::UserContent,
 };
@@ -29,69 +30,101 @@ pub struct TestStats {
     pub l2_mse_variance: f64,
 }
 
+struct SelfChat<'a> {
+    agent: &'a AgentService,
+    qdrant: &'a QdrantService,
+    embeddings: &'a EmbeddingService,
+    config: &'a RAGConfig,
+    dialect: DialectWithFeatures,
+    formality: Formality,
+}
+
+impl<'a> SelfChat<'a> {
+    fn params(&'a self, message: &'a str, history: &'a [RigMessage]) -> GenerateResponseParams<'a> {
+        GenerateResponseParams {
+            activity: None,
+            user_message: message,
+            dialect: self.dialect.clone(),
+            formality: self.formality,
+            teaching_mode: TeachingMode::Immersive,
+            conversation_history: history,
+            learning_goals: &[],
+            rag_config: self.config,
+            past_mistakes: &[],
+            past_explained: &[],
+            past_translated: &[],
+            past_exploratory: &[],
+            user_gender: UserGender::NonBinary,
+            language_option: &None,
+            active_plan: None,
+            language_level: LanguageLevel::Cefr(CefrLevel::B1),
+        }
+    }
+
+    async fn turn(
+        &self,
+        history: &mut Vec<RigMessage>,
+        message: &str,
+    ) -> Result<(f64, f64, String)> {
+        // Add user message to history BEFORE calling agent (matches app behavior)
+        history.push(create_user_rig_message(message));
+        let params = self.params(message, history);
+        let (result, _response_usage, _learning_usage) =
+            self.agent.generate_response(&params).await;
+        let response = result?;
+        let (cosine, l2) = compute_corpus_similarity(
+            &response.response,
+            self.dialect.dialect,
+            self.qdrant,
+            self.embeddings,
+            10,
+        )
+        .await?;
+        // Add assistant response AFTER getting it (for next turn's context)
+        history.push(create_assistant_rig_message(&response.response));
+
+        // Generate next user message using agent
+        let agent = self.agent.response_agent.as_ref();
+        let next = generate_user_message(agent, self.dialect.dialect, history).await?;
+        Ok((cosine, l2, next))
+    }
+}
+
 /// Run self-chat test with given configuration
 pub async fn run_self_chat_test(
     agent: &AgentService,
     qdrant: &QdrantService,
     embeddings: &EmbeddingService,
     config: RAGConfig,
-    dialect: Dialect,
+    dialect: DialectWithFeatures,
     formality: Formality,
     seed: &str,
 ) -> Result<TestStats> {
-    let mut conversation_history: Vec<RigMessage> = Vec::new();
-    let mut cosine_mse_values = Vec::new();
-    let mut l2_mse_values = Vec::new();
-    let mut current_message = seed.to_string();
-
+    let tested = dialect.dialect;
+    let chat = SelfChat {
+        agent,
+        qdrant,
+        embeddings,
+        config: &config,
+        dialect,
+        formality,
+    };
+    let mut history = Vec::new();
+    let mut scores = Vec::new();
+    let mut message = seed.to_string();
     for _ in 0..10 {
-        // Add user message to history BEFORE calling agent (matches app behavior)
-        conversation_history.push(create_user_rig_message(&current_message));
-
-        let params = GenerateResponseParams {
-            activity: None,
-            user_message: &current_message,
-            dialect: dialect_features(dialect),
-            formality,
-            teaching_mode: TeachingMode::Immersive,
-            conversation_history: &conversation_history,
-            learning_goals: &[],
-            rag_config: &config,
-            past_mistakes: &[],
-            past_explained: &[],
-            past_translated: &[],
-            past_exploratory: &[],
-            user_gender: dialect_coach_shared::UserGender::NonBinary,
-            language_option: &None,
-            active_plan: None,
-            language_level: dialect_coach_shared::LanguageLevel::Cefr(
-                dialect_coach_shared::CefrLevel::B1,
-            ),
-        };
-        let (result, _response_usage, _learning_usage) = agent.generate_response(&params).await;
-        let response = result?;
-
-        let (cosine_mse, l2_mse) =
-            compute_corpus_similarity(&response.response, dialect, qdrant, embeddings, 10).await?;
-        cosine_mse_values.push(cosine_mse);
-        l2_mse_values.push(l2_mse);
-
-        // Add assistant response AFTER getting it (for next turn's context)
-        conversation_history.push(create_assistant_rig_message(&response.response));
-
-        // Generate next user message using agent
-        current_message = generate_user_message(
-            agent.response_agent.as_ref(),
-            dialect,
-            &conversation_history,
-        )
-        .await?;
+        let (cosine, l2, next) = chat.turn(&mut history, &message).await?;
+        scores.push((cosine, l2));
+        message = next;
     }
+    Ok(test_stats(config, tested, &scores))
+}
 
-    let (cosine_mean, cosine_median, cosine_variance) = compute_stats(&cosine_mse_values);
-    let (l2_mean, l2_median, l2_variance) = compute_stats(&l2_mse_values);
-
-    Ok(TestStats {
+fn test_stats(config: RAGConfig, dialect: Dialect, scores: &[(f64, f64)]) -> TestStats {
+    let (cosine, l2): (Vec<f64>, Vec<f64>) = scores.iter().copied().unzip();
+    let (cosine_mean, cosine_median, cosine_variance) = compute_stats(&cosine);
+    let (l2_mean, l2_median, l2_variance) = compute_stats(&l2);
+    TestStats {
         config,
         dialect: dialect.name().to_string(),
         cosine_mse_mean: cosine_mean,
@@ -100,7 +133,7 @@ pub async fn run_self_chat_test(
         l2_mse_mean: l2_mean,
         l2_mse_median: l2_median,
         l2_mse_variance: l2_variance,
-    })
+    }
 }
 
 fn create_user_rig_message(text: &str) -> RigMessage {
@@ -203,6 +236,22 @@ pub async fn attempt_user_message_retry(
     Ok(response)
 }
 
+fn is_valid_user_message(response: &str) -> bool {
+    !response.trim().is_empty() && !contains_illegal_characters(response)
+}
+
+fn log_invalid_retry(attempt: u32, response: &str) {
+    if response.trim().is_empty() {
+        tracing::error!("Retry attempt {} returned empty response", attempt);
+    }
+    if contains_illegal_characters(response) {
+        tracing::error!(
+            "Retry attempt {} returned response with illegal characters",
+            attempt
+        );
+    }
+}
+
 pub async fn retry_user_message_with_feedback(
     agent: &dyn CompletionAgent,
     original_preamble: &str,
@@ -214,12 +263,7 @@ pub async fn retry_user_message_with_feedback(
     let mut last_failed_response = failed_response.to_string();
 
     for attempt in 1..=max_retries {
-        tracing::warn!(
-            "Retrying user message generation for dialect {} (attempt {}/{})",
-            dialect.name(),
-            attempt,
-            max_retries
-        );
+        log_user_message_retry(dialect, attempt, max_retries);
 
         let response = attempt_user_message_retry(
             agent,
@@ -229,31 +273,61 @@ pub async fn retry_user_message_with_feedback(
         )
         .await?;
 
-        if !response.trim().is_empty() && !contains_illegal_characters(&response) {
+        if is_valid_user_message(&response) {
             return Ok(response);
         }
 
-        if response.trim().is_empty() {
-            tracing::error!("Retry attempt {} returned empty response", attempt);
-        }
-        if contains_illegal_characters(&response) {
-            tracing::error!(
-                "Retry attempt {} returned response with illegal characters",
-                attempt
-            );
-        }
+        log_invalid_retry(attempt, &response);
         if attempt == max_retries {
-            return Err(anyhow::anyhow!(
-                "Generated user message is invalid after {} retry attempts",
-                max_retries
-            ));
+            return Err(invalid_after_retries(max_retries));
         }
         last_failed_response = response;
     }
 
-    Err(anyhow::anyhow!(
+    Err(empty_after_retries(max_retries))
+}
+
+fn log_user_message_retry(dialect: Dialect, attempt: u32, max_retries: u32) {
+    tracing::warn!(
+        "Retrying user message generation for dialect {} (attempt {}/{})",
+        dialect.name(),
+        attempt,
+        max_retries
+    );
+}
+
+fn invalid_after_retries(max_retries: u32) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Generated user message is invalid after {} retry attempts",
+        max_retries
+    )
+}
+
+fn empty_after_retries(max_retries: u32) -> anyhow::Error {
+    anyhow::anyhow!(
         "Failed to generate non-empty user message after {} retry attempts",
         max_retries
+    )
+}
+
+async fn request_user_message(
+    agent: &dyn CompletionAgent,
+    preamble: &str,
+    history: &[RigMessage],
+) -> Result<String> {
+    let request = CompletionRequest {
+        format: CompletionFormat::Text,
+        preamble,
+        prompt: "Continue the conversation naturally.",
+        history,
+        max_tokens: 64,
+        temperature: 0.3,
+    };
+    let (result, _) = retry_completion_call(agent, &request, 3).await;
+    result.context(format!(
+        "Failed to generate user message from provider {} model {}",
+        agent.provider(),
+        agent.model()
     ))
 }
 
@@ -264,31 +338,14 @@ pub async fn generate_user_message(
     dialect: Dialect,
     conversation_history: &[RigMessage],
 ) -> Result<String> {
-    let dialect_name = dialect.name();
     let preamble = format!(
         "You are a native {} speaker having a casual conversation. \
             You MUST ALWAYS continue the conversation - NEVER indicate it has ended. If goodbyes were exchanged, ask a follow-up question or introduce a new topic. \
             Respond naturally and briefly (1-2 sentences). Your response must be non-empty. Respond with plain text only.",
-        dialect_name
+        dialect.name()
     );
-
-    let prompt = "Continue the conversation naturally.";
-    let request = CompletionRequest {
-        format: CompletionFormat::Text,
-        preamble: &preamble,
-        prompt,
-        history: conversation_history,
-        max_tokens: 64,
-        temperature: 0.3,
-    };
-    let (result, _) = retry_completion_call(agent, &request, 3).await;
-    let response = result.context(format!(
-        "Failed to generate user message from provider {} model {}",
-        agent.provider(),
-        agent.model()
-    ))?;
-
-    if response.trim().is_empty() || contains_illegal_characters(&response) {
+    let response = request_user_message(agent, &preamble, conversation_history).await?;
+    if !is_valid_user_message(&response) {
         return retry_user_message_with_feedback(
             agent,
             &preamble,
@@ -298,7 +355,6 @@ pub async fn generate_user_message(
         )
         .await;
     }
-
     Ok(response)
 }
 

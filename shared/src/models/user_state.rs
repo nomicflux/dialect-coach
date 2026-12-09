@@ -3,12 +3,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::dialect::dialect_features;
+use super::dialect::is_experimental;
 use super::{
-    BranchSettings, ConversationBranch, ConversationContext, Dialect, DialectWithFeatures,
-    Formality, InitialUserSettings, Language, LanguageOption, LanguagePlan, LearningGoal,
-    LearningItem, LearningItemType, Message, MessageMetadata, PastLearningItems, TeachingMode,
-    UsageStats,
+    BranchSettings, ConversationBranch, ConversationContext, Dialect, Formality,
+    InitialUserSettings, Language, LanguageOption, LanguagePlan, LearningGoal, LearningItem,
+    LearningItemType, Message, MessageMetadata, PastLearningItems, TeachingMode, UsageStats,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -344,21 +343,17 @@ impl UserState {
         language: Language,
         show_experimental: bool,
     ) -> Option<Dialect> {
-        let dialects: Vec<_> = Dialect::all_dialects_for_language(language)
-            .iter()
-            .map(|&d| dialect_features(d))
-            .collect();
+        let dialects = Dialect::all_dialects_for_language(language);
 
         // Try non-experimental first (unless show_experimental is true)
         let result = dialects
             .iter()
-            .filter(|d| show_experimental || !d.is_experimental)
-            .map(|d| d.dialect)
-            .next();
+            .copied()
+            .find(|&d| show_experimental || !is_experimental(d));
 
         // Fallback: if no non-experimental dialect exists for this language,
         // return any dialect of the requested language to avoid "leaking" to another language
-        result.or_else(|| dialects.first().map(|d| d.dialect))
+        result.or_else(|| dialects.first().copied())
     }
 
     fn initial_choices(
@@ -479,11 +474,10 @@ impl UserState {
         self.active_branch_settings().language_level
     }
 
-    pub fn current_dialects(&self) -> Vec<DialectWithFeatures> {
+    pub fn current_dialects(&self) -> Vec<Dialect> {
         Dialect::all_dialects_for_language(self.selected_language)
             .into_iter()
-            .map(dialect_features)
-            .filter(|d| self.show_experimental_dialects || !d.is_experimental)
+            .filter(|&d| self.show_experimental_dialects || !is_experimental(d))
             .collect()
     }
 

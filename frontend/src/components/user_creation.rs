@@ -1,7 +1,7 @@
 use crate::app::app_callbacks::on_create_user_click;
 use crate::app::app_state::{AppState, SessionState, UIState};
 use dialect_coach_shared::models::{
-    CefrLevel, Dialect, InitialUserSettings, Language, LanguageLevel, UserGender, dialect_features,
+    CefrLevel, Dialect, InitialUserSettings, Language, LanguageLevel, UserGender, is_experimental,
 };
 use yew::prelude::*;
 
@@ -57,7 +57,7 @@ fn has_stable_dialect(language: Language) -> bool {
     // Check if language has ANY non-experimental dialects
     Dialect::all_dialects_for_language(language)
         .into_iter()
-        .any(|d| !dialect_features(d).is_experimental)
+        .any(|d| !is_experimental(d))
 }
 
 // Derived data
@@ -73,7 +73,7 @@ fn visible_dialects(language: Option<Language>, show_experimental: bool) -> Vec<
         .map(Dialect::all_dialects_for_language)
         .unwrap_or_default()
         .into_iter()
-        .filter(|&d| show_experimental || !dialect_features(d).is_experimental)
+        .filter(|&d| show_experimental || !is_experimental(d))
         .collect()
 }
 
@@ -124,7 +124,7 @@ fn on_toggle_experimental(form: &FormState) -> Callback<MouseEvent> {
         show_experimental.set(new_val);
         if !new_val
             && let Some(d) = *selected_dialect
-            && dialect_features(d).is_experimental
+            && is_experimental(d)
         {
             selected_dialect.set(None);
         }
@@ -525,48 +525,48 @@ mod tests {
         assert_eq!(visible_languages(true), Language::all());
     }
 
+    fn assert_experimental_only(language: Language, dialects: Vec<Dialect>) {
+        assert!(visible_dialects(Some(language), false).is_empty());
+        assert_eq!(visible_dialects(Some(language), true), dialects);
+    }
+
     #[test]
     fn visible_dialects_follow_language_and_experimental_toggle() {
         for (language, dialect) in [
             (Language::Zulu, Dialect::ZuluStandard),
             (Language::Xhosa, Dialect::XhosaStandard),
         ] {
-            assert!(visible_dialects(Some(language), false).is_empty());
-            assert_eq!(visible_dialects(Some(language), true), vec![dialect]);
+            assert_experimental_only(language, vec![dialect]);
         }
-        assert!(visible_dialects(Some(Language::Vietnamese), false).is_empty());
-        assert_eq!(
-            visible_dialects(Some(Language::Vietnamese), true),
-            vec![
-                Dialect::VietnameseNorthern,
-                Dialect::VietnameseCentral,
-                Dialect::VietnameseSouthern
-            ]
-        );
-        assert!(visible_dialects(Some(Language::Thai), false).is_empty());
-        assert_eq!(
-            visible_dialects(Some(Language::Thai), true),
-            vec![
-                Dialect::ThaiCentral,
-                Dialect::ThaiNorthern,
-                Dialect::ThaiIsan,
-                Dialect::ThaiSouthern
-            ]
-        );
         assert!(visible_dialects(None, true).is_empty());
-        assert!(visible_dialects(Some(Language::Persian), false).is_empty());
-        assert_eq!(
-            visible_dialects(Some(Language::Persian), true),
-            Dialect::all_dialects_for_language(Language::Persian)
-        );
+        let persian = Dialect::all_dialects_for_language(Language::Persian);
+        assert_experimental_only(Language::Persian, persian);
         assert_eq!(
             visible_dialects(Some(Language::Spanish), false),
             vec![Dialect::SpanishArgentinian]
         );
-        assert!(visible_dialects(Some(Language::Mandarin), false).is_empty());
-        assert_eq!(
-            visible_dialects(Some(Language::Mandarin), true),
-            Dialect::all_dialects_for_language(Language::Mandarin)
+        let mandarin = Dialect::all_dialects_for_language(Language::Mandarin);
+        assert_experimental_only(Language::Mandarin, mandarin);
+    }
+
+    #[test]
+    fn visible_dialects_list_southeast_asian_variants_only_when_experimental() {
+        assert_experimental_only(
+            Language::Vietnamese,
+            vec![
+                Dialect::VietnameseNorthern,
+                Dialect::VietnameseCentral,
+                Dialect::VietnameseSouthern,
+            ],
+        );
+        assert_experimental_only(
+            Language::Thai,
+            vec![
+                Dialect::ThaiCentral,
+                Dialect::ThaiNorthern,
+                Dialect::ThaiIsan,
+                Dialect::ThaiSouthern,
+            ],
         );
     }
 

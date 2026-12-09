@@ -1,16 +1,17 @@
 use crate::app::app_state::callbacks::report_unkept;
-use crate::app::app_state::user::UserDomainAction;
+use crate::app::app_state::user::{ReplyOrigin, UserDomainAction};
 use crate::app::app_state::{
-    AppState, AppStateAction, MessageAction, SessionAction, SessionState, SettingsAction, UIState,
-    UIStateAction,
+    ActivityOperation, AppState, AppStateAction, MessageAction, SessionAction, SessionState,
+    SettingsAction, UIState, UIStateAction,
 };
 use crate::app::app_websocket_hooks::{apply_chat_reply, lost_notice};
 use crate::services::connection::RequestError;
 use crate::services::persistence::{self, StoredRequest};
+use dialect_coach_shared::config::TtsVoices;
 use dialect_coach_shared::{
-    AIActionRequest, AccountRequest, AuthCredentials, ChatRequest, ClientMessage,
-    InitialUserSettings, Message, NewUser, Reply, SignInResult, User, UserMessageWithContext,
-    UserState,
+    AIActionRequest, AccountRequest, ActivityContext, AuthCredentials, ChatRequest, ClientMessage,
+    ConversationContext, InitialUserSettings, Message, NewUser, Reply, SignInResult, User,
+    UserMessageWithContext, UserState,
 };
 use log::{error, info};
 use std::future::Future;
@@ -22,6 +23,63 @@ pub fn add_message(msg: Message) -> SessionAction {
     SessionAction::Domain(UserDomainAction::Message(MessageAction::Add(msg)))
 }
 
+fn chat_origin(
+    session: &UseReducerHandle<SessionState>,
+    stored: &mut StoredRequest,
+) -> ReplyOrigin {
+    let state = session
+        .user
+        .as_ref()
+        .expect("Chat requires signed-in state");
+    let fallback = stored.origin_branch_id.unwrap_or(state.active_branch_id);
+    let origin = reply_origin(&stored.request, fallback, state);
+    stored.origin_branch_id = Some(origin.branch_id);
+    origin
+}
+
+fn reply_kind(request: &ChatRequest) -> ChatReplyKind {
+    match request {
+        ChatRequest::Message(_) => ChatReplyKind::Message,
+        ChatRequest::Action { action, .. } => match **action {
+            AIActionRequest::StartActivity { .. } => ChatReplyKind::Opening,
+            _ => ChatReplyKind::Action,
+        },
+    }
+}
+
+fn last_user_id(request: &ChatRequest, activity: &ActivityContext) -> Option<Uuid> {
+    match request {
+        ChatRequest::Message(m) => Some(m.message.id),
+        ChatRequest::Action { action, .. } => action_context(action).and_then(|c| {
+            c.context_messages
+                .iter()
+                .rev()
+                .find(|m| !m.is_agent() && activity.activity_message_ids.contains(&m.id))
+                .map(|m| m.id)
+        }),
+    }
+}
+
+fn begin_chat(
+    ui_state: &UseReducerHandle<UIState>,
+    origin: &ReplyOrigin,
+    request: &ChatRequest,
+    kind: ChatReplyKind,
+) {
+    let operation = match kind {
+        ChatReplyKind::Opening => ActivityOperation::Open,
+        _ => ActivityOperation::Chat,
+    };
+    ui_state.dispatch(UIStateAction::ActivityBusy(origin.branch_id, operation));
+    if let Some(activity) = &origin.activity {
+        ui_state.dispatch(UIStateAction::ActivityAttempted(
+            origin.branch_id,
+            activity.snapshot.snapshot_id,
+            last_user_id(request, activity),
+        ));
+    }
+}
+
 /// Send a coach request and apply its reply. The typing indicator shows until it resolves.
 pub(crate) fn send_chat(
     app_state: &UseReducerHandle<AppState>,
@@ -29,41 +87,9 @@ pub(crate) fn send_chat(
     ui_state: &UseReducerHandle<UIState>,
     mut stored: StoredRequest,
 ) -> impl Future<Output = ()> + use<> {
-    let state = session
-        .user
-        .as_ref()
-        .expect("Chat requires signed-in state");
-    let origin = reply_origin(
-        &stored.request,
-        stored.origin_branch_id.unwrap_or(state.active_branch_id),
-        state,
-    );
-    stored.origin_branch_id = Some(origin.branch_id);
-    let opening = matches!(&stored.request, ChatRequest::Action { action, .. } if matches!(action.as_ref(), AIActionRequest::StartActivity { .. }));
-    let user_send = matches!(&stored.request, ChatRequest::Message(_));
-    let operation = if opening {
-        crate::app::app_state::ActivityOperation::Open
-    } else {
-        crate::app::app_state::ActivityOperation::Chat
-    };
-    ui_state.dispatch(UIStateAction::ActivityBusy(origin.branch_id, operation));
-    if let Some(activity) = &origin.activity {
-        let last_user = match &stored.request {
-            ChatRequest::Message(m) => Some(m.message.id),
-            ChatRequest::Action { action, .. } => action_context(action).and_then(|c| {
-                c.context_messages
-                    .iter()
-                    .rev()
-                    .find(|m| !m.is_agent() && activity.activity_message_ids.contains(&m.id))
-                    .map(|m| m.id)
-            }),
-        };
-        ui_state.dispatch(UIStateAction::ActivityAttempted(
-            origin.branch_id,
-            activity.snapshot.snapshot_id,
-            last_user,
-        ));
-    }
+    let origin = chat_origin(session, &mut stored);
+    let kind = reply_kind(&stored.request);
+    begin_chat(ui_state, &origin, &stored.request, kind);
     app_state.dispatch(AppStateAction::SetLoading);
     let failure = chat_failure(&stored.request);
     let outcome = submit_kept(app_state, stored);
@@ -72,19 +98,7 @@ pub(crate) fn send_chat(
         let outcome = outcome.await;
         app_state.dispatch(AppStateAction::LoadingComplete);
         apply_chat_outcome(
-            outcome,
-            failure,
-            origin,
-            if opening {
-                ChatReplyKind::Opening
-            } else if user_send {
-                ChatReplyKind::Message
-            } else {
-                ChatReplyKind::Action
-            },
-            &app_state,
-            &session,
-            &ui_state,
+            outcome, failure, origin, kind, &app_state, &session, &ui_state,
         );
     }
 }
@@ -174,51 +188,71 @@ enum ChatReplyKind {
     Action,
 }
 
-/// A lost request just ends the wait (the connection reports the loss); a failure shows `failure`.
-fn apply_chat_outcome(
-    outcome: Result<Reply, RequestError>,
-    failure: &str,
-    origin: crate::app::app_state::user::ReplyOrigin,
+fn check_failed(origin: &ReplyOrigin, user_send: bool, message: &Message) -> bool {
+    let checked = origin.activity.as_ref().is_some_and(|a| {
+        a.snapshot.is_active()
+            && !a.snapshot.definition.goals.is_empty()
+            && (user_send || !a.activity_message_ids.is_empty())
+    });
+    checked
+        && matches!(&message.content, dialect_coach_shared::MessageContent::AgentMessage { content } if content.analysis.as_ref().and_then(|a| a.goal_completion.as_ref()).is_none())
+}
+
+fn chat_succeeded(
+    reply: Reply,
+    origin: ReplyOrigin,
     kind: ChatReplyKind,
     app_state: &UseReducerHandle<AppState>,
     session: &UseReducerHandle<SessionState>,
     ui_state: &UseReducerHandle<UIState>,
 ) {
-    use crate::app::app_state::ActivityOperation;
-    let opening = matches!(kind, ChatReplyKind::Opening);
     let user_send = matches!(kind, ChatReplyKind::Message);
     let branch_id = origin.branch_id;
+    let message = chat_message(reply);
+    let failed = check_failed(&origin, user_send, &message);
+    let finished = failed.then_some(ActivityOperation::Check);
+    ui_state.dispatch(UIStateAction::ActivityFinished(branch_id, finished));
+    if user_send {
+        ui_state.dispatch(UIStateAction::ActivitySent(branch_id));
+    }
+    apply_chat_reply(message, origin, app_state, session, ui_state);
+}
+
+fn chat_failed(
+    error: RequestError,
+    failure: &str,
+    branch_id: Uuid,
+    kind: ChatReplyKind,
+    app_state: &UseReducerHandle<AppState>,
+    ui_state: &UseReducerHandle<UIState>,
+) {
+    let opening = matches!(kind, ChatReplyKind::Opening);
+    let finished = opening.then_some(ActivityOperation::Open);
+    ui_state.dispatch(UIStateAction::ActivityFinished(branch_id, finished));
+    if opening {
+        return;
+    }
+    match error {
+        RequestError::Lost => info!("Coach request lost"),
+        RequestError::Failed(e) => {
+            app_state.dispatch(AppStateAction::SetError(format!("{}: {}", failure, e)))
+        }
+    }
+}
+
+/// A lost request just ends the wait (the connection reports the loss); a failure shows `failure`.
+fn apply_chat_outcome(
+    outcome: Result<Reply, RequestError>,
+    failure: &str,
+    origin: ReplyOrigin,
+    kind: ChatReplyKind,
+    app_state: &UseReducerHandle<AppState>,
+    session: &UseReducerHandle<SessionState>,
+    ui_state: &UseReducerHandle<UIState>,
+) {
     match outcome {
-        Ok(reply) => {
-            let message = chat_message(reply);
-            let check_failed = origin.activity.as_ref().is_some_and(|a| {
-                a.snapshot.is_active()
-                    && !a.snapshot.definition.goals.is_empty()
-                    && (user_send || !a.activity_message_ids.is_empty())
-            }) && matches!(&message.content, dialect_coach_shared::MessageContent::AgentMessage { content } if content.analysis.as_ref().and_then(|a| a.goal_completion.as_ref()).is_none());
-            ui_state.dispatch(UIStateAction::ActivityFinished(
-                branch_id,
-                check_failed.then_some(ActivityOperation::Check),
-            ));
-            if user_send {
-                ui_state.dispatch(UIStateAction::ActivitySent(branch_id));
-            }
-            apply_chat_reply(message, origin, app_state, session, ui_state);
-        }
-        Err(error) => {
-            ui_state.dispatch(UIStateAction::ActivityFinished(
-                branch_id,
-                opening.then_some(ActivityOperation::Open),
-            ));
-            if !opening {
-                match error {
-                    RequestError::Lost => info!("Coach request lost"),
-                    RequestError::Failed(e) => {
-                        app_state.dispatch(AppStateAction::SetError(format!("{}: {}", failure, e)))
-                    }
-                }
-            }
-        }
+        Ok(reply) => chat_succeeded(reply, origin, kind, app_state, session, ui_state),
+        Err(error) => chat_failed(error, failure, origin.branch_id, kind, app_state, ui_state),
     }
 }
 
@@ -395,7 +429,7 @@ pub fn on_signin_click(
 }
 
 fn apply_sign_in(
-    (user, server_state, token): (User, UserState, String),
+    (user, server_state, token, voices): (User, UserState, String, TtsVoices),
     app_state: &UseReducerHandle<AppState>,
     ui_state: &UseReducerHandle<UIState>,
     session: &UseReducerHandle<SessionState>,
@@ -406,6 +440,7 @@ fn apply_sign_in(
     let (user_state, restored) = sign_in_state(user.id, server_state);
     let tts = AppStateAction::NotifyTTSEnabled(user.id, user_state.tts_enabled);
     app_state.dispatch(AppStateAction::SetUser(user, token));
+    app_state.dispatch(AppStateAction::SetVoices(voices));
     app_state.dispatch(tts);
     session.dispatch(SessionAction::Login(user_state));
     if let Some(pages) = restored {
@@ -598,12 +633,35 @@ pub(crate) fn action_context(
     }
 }
 
+fn action_origin(
+    context: Option<&ConversationContext>,
+    fallback_branch: Uuid,
+    state: &UserState,
+) -> ReplyOrigin {
+    let branch_id = context
+        .and_then(|c| c.activity.as_ref().map(|a| a.branch_id).or(c.branch_id))
+        .unwrap_or(fallback_branch);
+    ReplyOrigin {
+        branch_id,
+        dialect: context.map(|c| c.dialect).unwrap_or_else(|| {
+            state
+                .branches
+                .iter()
+                .find(|b| b.id == branch_id)
+                .map(|b| b.dialect)
+                .unwrap_or(state.current_dialect())
+        }),
+        plan_id: context.and_then(|c| c.active_plan.as_ref().map(|p| p.id)),
+        activity: context.and_then(|c| c.activity.clone()).map(Box::new),
+        checked_head: context.and_then(|c| c.context_messages.last().map(|m| m.id)),
+    }
+}
+
 pub(crate) fn reply_origin(
     request: &ChatRequest,
     fallback_branch: Uuid,
     state: &UserState,
-) -> crate::app::app_state::user::ReplyOrigin {
-    use crate::app::app_state::user::ReplyOrigin;
+) -> ReplyOrigin {
     match request {
         ChatRequest::Message(m) => ReplyOrigin {
             branch_id: m.active_branch_id,
@@ -613,24 +671,7 @@ pub(crate) fn reply_origin(
             checked_head: Some(m.message.id),
         },
         ChatRequest::Action { action, .. } => {
-            let context = action_context(action);
-            let branch_id = context
-                .and_then(|c| c.activity.as_ref().map(|a| a.branch_id).or(c.branch_id))
-                .unwrap_or(fallback_branch);
-            ReplyOrigin {
-                branch_id,
-                dialect: context.map(|c| c.dialect).unwrap_or_else(|| {
-                    state
-                        .branches
-                        .iter()
-                        .find(|b| b.id == branch_id)
-                        .map(|b| b.dialect)
-                        .unwrap_or(state.current_dialect())
-                }),
-                plan_id: context.and_then(|c| c.active_plan.as_ref().map(|p| p.id)),
-                activity: context.and_then(|c| c.activity.clone()).map(Box::new),
-                checked_head: context.and_then(|c| c.context_messages.last().map(|m| m.id)),
-            }
+            action_origin(action_context(action), fallback_branch, state)
         }
     }
 }

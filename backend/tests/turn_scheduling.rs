@@ -18,8 +18,9 @@ use dialect_coach_backend::agent_service::{
 use dialect_coach_backend::{
     embedding_service::TextEmbedder, qdrant_service::QdrantService, rag_config::RAGConfig,
 };
+use dialect_coach_shared::config::{ConfiguredVoice, DialectVoices, TtsVoices};
 use dialect_coach_shared::{
-    AgentResponse, AgentUsage, Dialect, Explained, Formality, LanguageOption, TeachingMode,
+    AgentResponse, AgentUsage, Dialect, Explained, Formality, Gender, LanguageOption, TeachingMode,
     UserGender, dialect_features,
 };
 use prost::Message;
@@ -395,6 +396,20 @@ fn requested_dialect(request: &QueryPoints) -> String {
     dialect
 }
 
+/// The Argentinian Spanish coach is male-presenting, as the baseline expects.
+fn voices() -> TtsVoices {
+    TtsVoices::from([(
+        Dialect::SpanishArgentinian,
+        DialectVoices {
+            elevenlabs: Some(ConfiguredVoice {
+                name: "test-voice".into(),
+                gender: Gender::MalePresenting,
+            }),
+            azure: None,
+        },
+    )])
+}
+
 fn query_response(name: &str, dialect: String) -> Response {
     let unique = name.replace("query:", "").replace(":limit", "-");
     let result = if dialect == CORPUS_DIALECT.id() {
@@ -492,7 +507,7 @@ impl Turn {
         GenerateResponseParams {
             activity: None,
             user_message: self.input,
-            dialect: dialect_features(self.dialect),
+            dialect: dialect_features(self.dialect, &voices()),
             formality: Formality::Informal,
             teaching_mode: self.mode,
             conversation_history: &self.history,

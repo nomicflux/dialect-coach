@@ -61,6 +61,7 @@ pub(crate) fn extract_gender_from_dialect(dialect_with_features: &DialectWithFea
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialect_coach_shared::config::{ConfiguredVoice, DialectVoices, TtsVoices};
     use dialect_coach_shared::dialect_features;
 
     #[test]
@@ -119,7 +120,20 @@ mod tests {
 
     #[test]
     fn test_extract_gender_from_dialect_uses_elevenlabs() {
-        let features = dialect_features(Dialect::SpanishArgentinian);
+        let voice = |name: &str, gender| {
+            Some(ConfiguredVoice {
+                name: name.into(),
+                gender,
+            })
+        };
+        let voices = TtsVoices::from([(
+            Dialect::SpanishArgentinian,
+            DialectVoices {
+                elevenlabs: voice("el-voice", Gender::MalePresenting),
+                azure: voice("az-voice", Gender::FemalePresenting),
+            },
+        )]);
+        let features = dialect_features(Dialect::SpanishArgentinian, &voices);
         let gender = extract_gender_from_dialect(&features);
         assert_eq!(
             gender,

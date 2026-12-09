@@ -372,6 +372,7 @@ pub(crate) fn build_system_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialect_coach_shared::config::TtsVoices;
     use dialect_coach_shared::models::dialect::dialect_features;
     use dialect_coach_shared::models::learning_item::{LearningItem, LearningItemType};
     use dialect_coach_shared::models::plan::{PlanContent, PlanStep, StepType};
@@ -387,7 +388,7 @@ mod tests {
         let past_learning_items = PastLearningItems::default();
 
         let content = build_system_content(
-            dialect_features(dialect),
+            dialect_features(dialect, &TtsVoices::default()),
             formality,
             teaching_mode,
             &learning_goals,
@@ -416,7 +417,7 @@ mod tests {
         }];
 
         let content = build_system_content(
-            dialect_features(Dialect::SpanishArgentinian),
+            dialect_features(Dialect::SpanishArgentinian, &TtsVoices::default()),
             Formality::Informal,
             TeachingMode::Immersive,
             &learning_goals,
@@ -441,7 +442,7 @@ mod tests {
     #[test]
     fn test_build_system_content_without_examples_mimics_dialect() {
         let content = build_system_content(
-            dialect_features(Dialect::SpanishArgentinian),
+            dialect_features(Dialect::SpanishArgentinian, &TtsVoices::default()),
             Formality::Informal,
             TeachingMode::Immersive,
             &[],
@@ -601,7 +602,7 @@ mod tests {
         let past_learning_items = PastLearningItems::default();
 
         let content = build_system_content(
-            dialect_features(dialect),
+            dialect_features(dialect, &TtsVoices::default()),
             formality,
             teaching_mode,
             &learning_goals,
@@ -627,7 +628,7 @@ mod tests {
         let past_learning_items = PastLearningItems::default();
 
         let content = build_system_content(
-            dialect_features(dialect),
+            dialect_features(dialect, &TtsVoices::default()),
             formality,
             teaching_mode,
             &learning_goals,
@@ -647,11 +648,13 @@ mod tests {
 #[cfg(test)]
 mod activity_prompt_tests {
     use super::*;
+    use dialect_coach_shared::config::TtsVoices;
     #[test]
     fn closed_context_resumes_without_private_brief() {
         let text = build_system_content(
             dialect_coach_shared::models::dialect::dialect_features(
                 dialect_coach_shared::Dialect::SpanishMexican,
+                &TtsVoices::default(),
             ),
             Formality::Informal,
             TeachingMode::Immersive,
@@ -676,6 +679,7 @@ mod activity_prompt_tests {
         build_system_content(
             dialect_coach_shared::models::dialect::dialect_features(
                 dialect_coach_shared::Dialect::SpanishMexican,
+                &TtsVoices::default(),
             ),
             Formality::Informal,
             mode,
