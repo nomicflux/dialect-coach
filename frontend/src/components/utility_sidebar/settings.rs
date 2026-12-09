@@ -79,6 +79,7 @@ fn render_language_field(user: &UserState, dispatch: Callback<UserDomainAction>)
                 <option value="xhosa" selected={user.selected_language == Language::Xhosa}>{"isiXhosa"}</option>
                 <option value="vietnamese" selected={user.selected_language == Language::Vietnamese}>{"Vietnamese"}</option>
                 <option value="thai" selected={user.selected_language == Language::Thai}>{"Thai"}</option>
+                <option value="portuguese" selected={user.selected_language == Language::Portuguese}>{"Portuguese"}</option>
             </select>
         </div>
     }

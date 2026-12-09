@@ -27,6 +27,7 @@ pub fn language_from_value(value: &str) -> Language {
         "xhosa" => Language::Xhosa,
         "vietnamese" => Language::Vietnamese,
         "thai" => Language::Thai,
+        "portuguese" => Language::Portuguese,
         _ => Language::Spanish,
     }
 }
@@ -372,6 +373,7 @@ mod tests {
             ("xhosa", Language::Xhosa),
             ("vietnamese", Language::Vietnamese),
             ("thai", Language::Thai),
+            ("portuguese", Language::Portuguese),
         ] {
             assert_eq!(language_from_value(value), language);
         }

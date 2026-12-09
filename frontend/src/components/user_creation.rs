@@ -522,6 +522,7 @@ mod tests {
         assert!(!stable.contains(&Language::Xhosa));
         assert!(!stable.contains(&Language::Vietnamese));
         assert!(!stable.contains(&Language::Thai));
+        assert!(!stable.contains(&Language::Portuguese));
         assert_eq!(visible_languages(true), Language::all());
     }
 
@@ -567,6 +568,14 @@ mod tests {
                 Dialect::ThaiIsan,
                 Dialect::ThaiSouthern,
             ],
+        );
+    }
+
+    #[test]
+    fn visible_dialects_list_portuguese_variants_only_when_experimental() {
+        assert_experimental_only(
+            Language::Portuguese,
+            vec![Dialect::PortugueseEuropean, Dialect::PortugueseBrazilian],
         );
     }
 

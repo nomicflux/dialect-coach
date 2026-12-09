@@ -20,6 +20,7 @@ pub enum Language {
     Xhosa,
     Vietnamese,
     Thai,
+    Portuguese,
 }
 
 impl Language {
@@ -40,6 +41,7 @@ impl Language {
             Language::Xhosa,
             Language::Vietnamese,
             Language::Thai,
+            Language::Portuguese,
         ]
     }
 
@@ -60,6 +62,7 @@ impl Language {
             Language::Xhosa => "xh",
             Language::Vietnamese => "vi",
             Language::Thai => "th",
+            Language::Portuguese => "pt",
         }
     }
 
@@ -80,6 +83,7 @@ impl Language {
             Language::Xhosa => "isiXhosa",
             Language::Vietnamese => "Vietnamese",
             Language::Thai => "Thai",
+            Language::Portuguese => "Portuguese",
         }
     }
 
@@ -115,12 +119,13 @@ mod tests {
         assert_eq!(Language::Xhosa.code(), "xh");
         assert_eq!(Language::Vietnamese.code(), "vi");
         assert_eq!(Language::Thai.code(), "th");
+        assert_eq!(Language::Portuguese.code(), "pt");
     }
 
     #[test]
     fn test_all_languages() {
         let languages = Language::all();
-        assert_eq!(languages.len(), 14);
+        assert_eq!(languages.len(), 15);
         assert!(languages.contains(&Language::Spanish));
         assert!(languages.contains(&Language::Arabic));
         assert!(languages.contains(&Language::French));
@@ -135,6 +140,7 @@ mod tests {
         assert!(languages.contains(&Language::Xhosa));
         assert!(languages.contains(&Language::Vietnamese));
         assert!(languages.contains(&Language::Thai));
+        assert!(languages.contains(&Language::Portuguese));
     }
 
     #[test]
@@ -148,6 +154,7 @@ mod tests {
         assert_eq!(Language::Xhosa.name(), "isiXhosa");
         assert_eq!(Language::Vietnamese.name(), "Vietnamese");
         assert_eq!(Language::Thai.name(), "Thai");
+        assert_eq!(Language::Portuguese.name(), "Portuguese");
     }
 
     #[test]

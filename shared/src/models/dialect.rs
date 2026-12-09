@@ -123,6 +123,10 @@ pub enum Dialect {
     ThaiIsan,
     #[serde(rename = "thai_southern")]
     ThaiSouthern,
+    #[serde(rename = "portuguese_european")]
+    PortugueseEuropean,
+    #[serde(rename = "portuguese_brazilian")]
+    PortugueseBrazilian,
 }
 
 type DialectEntry = (Dialect, &'static str, &'static str);
@@ -354,6 +358,19 @@ const THAI_DIALECTS: [DialectEntry; 4] = [
     ),
 ];
 
+const PORTUGUESE_DIALECTS: [DialectEntry; 2] = [
+    (
+        Dialect::PortugueseEuropean,
+        "portuguese_european",
+        "European Portuguese",
+    ),
+    (
+        Dialect::PortugueseBrazilian,
+        "portuguese_brazilian",
+        "Brazilian Portuguese",
+    ),
+];
+
 fn dialect_entries(language: Language) -> &'static [DialectEntry] {
     match language {
         Language::Spanish => &SPANISH_DIALECTS,
@@ -370,6 +387,7 @@ fn dialect_entries(language: Language) -> &'static [DialectEntry] {
         Language::Xhosa => &XHOSA_DIALECTS,
         Language::Vietnamese => &VIETNAMESE_DIALECTS,
         Language::Thai => &THAI_DIALECTS,
+        Language::Portuguese => &PORTUGUESE_DIALECTS,
     }
 }
 
@@ -759,7 +777,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECTS: [Dialect; 21] = [
+    const NEW_DIALECTS: [Dialect; 23] = [
         Dialect::MalayJakarta,
         Dialect::MalayJohorRiau,
         Dialect::TurkishIstanbul,
@@ -781,6 +799,8 @@ mod tests {
         Dialect::ThaiNorthern,
         Dialect::ThaiIsan,
         Dialect::ThaiSouthern,
+        Dialect::PortugueseEuropean,
+        Dialect::PortugueseBrazilian,
     ];
 
     #[test]
@@ -812,7 +832,7 @@ mod tests {
         }
     }
 
-    const NEW_DIALECT_FACTS: [(Language, &str, &str); 21] = [
+    const NEW_DIALECT_FACTS: [(Language, &str, &str); 23] = [
         (Language::Malay, "malay_jakarta", "Jakarta Indonesian"),
         (Language::Malay, "malay_johor_riau", "Johor-Riau Malay"),
         (Language::Turkish, "turkish_istanbul", "Istanbul Turkish"),
@@ -862,6 +882,16 @@ mod tests {
         ),
         (Language::Thai, "thai_isan", "Isan"),
         (Language::Thai, "thai_southern", "Southern Thai (Pak Tai)"),
+        (
+            Language::Portuguese,
+            "portuguese_european",
+            "European Portuguese",
+        ),
+        (
+            Language::Portuguese,
+            "portuguese_brazilian",
+            "Brazilian Portuguese",
+        ),
     ];
 
     #[test]
@@ -907,6 +937,14 @@ mod tests {
                 Dialect::ThaiIsan,
                 Dialect::ThaiSouthern
             ]
+        );
+    }
+
+    #[test]
+    fn test_all_portuguese_dialects() {
+        assert_eq!(
+            Dialect::all_dialects_for_language(Language::Portuguese),
+            vec![Dialect::PortugueseEuropean, Dialect::PortugueseBrazilian]
         );
     }
 

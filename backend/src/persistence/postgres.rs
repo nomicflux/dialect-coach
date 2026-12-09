@@ -109,6 +109,14 @@ async fn write_if_accepted(
     Ok(saved_revision(&verdict, written))
 }
 
+fn create_user_error(e: sqlx::Error) -> anyhow::Error {
+    if e.to_string().contains("unique constraint") {
+        anyhow!("Username already exists")
+    } else {
+        anyhow!("Failed to create user")
+    }
+}
+
 fn parse_user_from_row(r: &sqlx::postgres::PgRow) -> User {
     let id: Uuid = r.get("id");
     let username: String = r.get("username");
@@ -206,20 +214,9 @@ impl UserPersistence for PostgresPersistence {
         .execute(&self.pool)
         .await;
 
-        match result {
-            Ok(_) => {
-                tracing::debug!("Created user: {}", user.username);
-                Ok(())
-            }
-            Err(e) => {
-                let msg = if e.to_string().contains("unique constraint") {
-                    "Username already exists"
-                } else {
-                    "Failed to create user"
-                };
-                Err(anyhow!(msg))
-            }
-        }
+        result.map_err(create_user_error)?;
+        tracing::debug!("Created user: {}", user.username);
+        Ok(())
     }
 
     async fn load_user_by_username(&self, username: &str) -> Result<Option<(User, String)>> {
@@ -379,7 +376,7 @@ mod tests {
 
     #[test]
     fn test_version_label_is_the_current_version_name() {
-        assert_eq!(version_label().unwrap(), "V13Thai");
+        assert_eq!(version_label().unwrap(), "V14Portuguese");
     }
 
     #[test]

@@ -1,13 +1,19 @@
 use super::actions::SettingsAction::*;
 use super::actions::{
-    BranchAction, LearningAction, MessageAction, PlanAction, SettingsAction, UserStateAction,
+    BranchAction, GoalTarget, LearningAction, MessageAction, PlanAction, SettingsAction,
+    UserStateAction,
 };
 use super::helpers::*;
 use dialect_coach_shared::UserState;
 use dialect_coach_shared::models::{
     BranchSettings, ConversationBranch, Dialect, Language, LanguageOptions,
 };
-use dialect_coach_shared::{AgentAnalysis, LearningGoal, LearningItem, LearningItemType};
+use dialect_coach_shared::{
+    ActivityDefinition, ActivityLifecycle, ActivitySnapshot, AgentAnalysis, LanguagePlan,
+    LearningGoal, LearningItem, LearningItemType,
+};
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub(crate) fn reduce_message(next: &mut UserState, action: MessageAction) {
     use MessageAction::*;
@@ -75,275 +81,299 @@ pub(crate) fn reduce_learning(next: &mut UserState, action: LearningAction) {
     );
 }
 
+fn update_learning_items(
+    next: &mut UserState,
+    update: impl FnOnce(Vec<LearningItem>) -> Vec<LearningItem>,
+) {
+    next.learning_items = Arc::new(update((*next.learning_items).clone()));
+}
+
+fn update_scores(next: &mut UserState, analysis: &AgentAnalysis, plan_id: Option<Uuid>) {
+    update_learning_items(next, |items| apply_score_updates(items, analysis));
+    promote_plan_items(next, analysis, plan_id);
+    check_step_completion(next, plan_id);
+}
+
+fn add_goal(next: &mut UserState, target: GoalTarget, text: String) {
+    edit_goals(next, target, |goals, dialect| {
+        let goal = LearningGoal {
+            goal: text,
+            dialect,
+            completed: None,
+        };
+        *goals = add_learning_goal(std::mem::take(goals), goal);
+    });
+}
+
+fn delete_goal(next: &mut UserState, target: GoalTarget, index: usize) {
+    edit_goals(next, target, |goals, _| {
+        if index < goals.len() {
+            *goals = delete_learning_goal(std::mem::take(goals), index);
+        }
+    });
+}
+
+fn update_goal(next: &mut UserState, target: GoalTarget, index: usize, text: String) {
+    edit_goals(next, target, |goals, _| {
+        if let Some(goal) = goals.get_mut(index) {
+            goal.goal = text;
+        }
+    });
+}
+
 fn reduce_learning_at(
     next: &mut UserState,
     action: LearningAction,
     dialect: dialect_coach_shared::Dialect,
-    plan_id: Option<uuid::Uuid>,
+    plan_id: Option<Uuid>,
 ) {
     use LearningAction::*;
-    use std::sync::Arc;
     match action {
-        AddItems(mistakes, explained, translated, exploratory) => {
-            next.learning_items = Arc::new(add_learning_items_to_vec(
-                (*next.learning_items).clone(),
-                mistakes,
-                explained,
-                translated,
-                exploratory,
-                dialect,
-            ));
-        }
-        UpdateScores(analysis) => {
-            next.learning_items = Arc::new(apply_score_updates(
-                (*next.learning_items).clone(),
-                &analysis,
-            ));
-            promote_plan_items(next, &analysis, plan_id);
-            check_step_completion(next, plan_id);
-        }
-        DeleteItem(id) => {
-            next.learning_items =
-                Arc::new(delete_learning_item((*next.learning_items).clone(), id));
-        }
+        AddItems(m, e, t, x) => update_learning_items(next, |items| {
+            add_learning_items_to_vec(items, m, e, t, x, dialect)
+        }),
+        UpdateScores(analysis) => update_scores(next, &analysis, plan_id),
+        DeleteItem(id) => update_learning_items(next, |items| delete_learning_item(items, id)),
         UndoDeleteItem(item) => {
-            next.learning_items = Arc::new(undo_delete_learning_item(
-                (*next.learning_items).clone(),
-                item,
-            ));
+            update_learning_items(next, |items| undo_delete_learning_item(items, item))
         }
-        AddGoal(target, text) => edit_goals(next, target, |goals, dialect| {
-            *goals = add_learning_goal(
-                std::mem::take(goals),
-                LearningGoal {
-                    goal: text,
-                    dialect,
-                    completed: None,
-                },
-            );
-        }),
-        DeleteGoal(target, index) => edit_goals(next, target, |goals, _| {
-            if index < goals.len() {
-                *goals = delete_learning_goal(std::mem::take(goals), index);
-            }
-        }),
-        UpdateGoal(target, index, text) => edit_goals(next, target, |goals, _| {
-            if let Some(goal) = goals.get_mut(index) {
-                goal.goal = text;
-            }
-        }),
+        AddGoal(target, text) => add_goal(next, target, text),
+        DeleteGoal(target, index) => delete_goal(next, target, index),
+        UpdateGoal(target, index, text) => update_goal(next, target, index, text),
+    }
+}
+
+fn branch_mut(next: &mut UserState, id: Uuid) -> Option<&mut ConversationBranch> {
+    Arc::make_mut(&mut next.branches)
+        .iter_mut()
+        .find(|b| b.id == id)
+}
+
+fn push_active_branch(next: &mut UserState, branch: ConversationBranch) {
+    let id = branch.id;
+    Arc::make_mut(&mut next.branches).push(branch);
+    next.active_branch_id = id;
+}
+
+fn activity_generated(
+    next: &mut UserState,
+    branch_id: Uuid,
+    expected_head: Option<Uuid>,
+    definition: ActivityDefinition,
+) {
+    if let Some(branch) = branch_mut(next, branch_id)
+        && branch.leaf_message_id == expected_head
+        && !branch
+            .activity_snapshots
+            .last()
+            .is_some_and(|s| s.is_active())
+    {
+        branch
+            .activity_snapshots
+            .push(ActivitySnapshot::new(definition));
+    }
+}
+
+fn end_activity(next: &mut UserState, branch_id: Uuid, activity_id: Uuid) {
+    if let Some(branch) = branch_mut(next, branch_id)
+        && let Some(current) = branch.activity_snapshots.last()
+        && current.is_active()
+        && current.definition.activity_id == activity_id
+    {
+        let mut closed = current.clone();
+        closed.snapshot_id = Uuid::new_v4();
+        closed.lifecycle = ActivityLifecycle::Closed {
+            closed_at: chrono::Utc::now(),
+        };
+        branch.activity_snapshots.push(closed);
+    }
+}
+
+fn branch_from_message(
+    next: &UserState,
+    message_id: Uuid,
+    settings: BranchSettings,
+) -> ConversationBranch {
+    // Create new branch with dialect from the branching message
+    let fallback_dialect = next.active_branch_dialect();
+    let dialect = next
+        .conversation_history
+        .iter()
+        .find(|m| m.id == message_id)
+        .map(|m| m.metadata.dialect)
+        .unwrap_or(fallback_dialect);
+    let message_ids = next
+        .get_path_to_message(Some(message_id))
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    let plan_id = next.active_branch_plan_id();
+    // Inherit settings from parent branch
+    ConversationBranch::new(
+        Some(message_id),
+        None,
+        Some(message_id),
+        dialect,
+        message_ids,
+        plan_id,
+        settings,
+    )
+}
+
+fn inherited_snapshots(next: &UserState, message_id: Uuid) -> Option<Vec<ActivitySnapshot>> {
+    let message = next
+        .conversation_history
+        .iter()
+        .find(|m| m.id == message_id)?;
+    let snapshot_id = message.activity_snapshot_id?;
+    let parent = next
+        .branches
+        .iter()
+        .find(|b| b.id == next.active_branch_id)?;
+    let index = parent
+        .activity_snapshots
+        .iter()
+        .position(|s| s.snapshot_id == snapshot_id)?;
+    Some(parent.activity_snapshots[..=index].to_vec())
+}
+
+fn create_branch(next: &mut UserState, message_id: Uuid) {
+    // Get parent branch settings before mutable borrow
+    let parent_settings = next
+        .branches
+        .iter()
+        .find(|b| b.id == next.active_branch_id)
+        .map(|b| b.settings.clone())
+        .unwrap_or_default();
+
+    // Update the current branch's parent_message_id if it's None
+    let active = next.active_branch_id;
+    if let Some(current) = branch_mut(next, active)
+        && current.parent_message_id.is_none()
+    {
+        current.parent_message_id = Some(message_id);
+    }
+    let mut new_branch = branch_from_message(next, message_id, parent_settings);
+    if let Some(snapshots) = inherited_snapshots(next, message_id) {
+        new_branch.activity_snapshots = snapshots;
+    }
+    push_active_branch(next, new_branch);
+}
+
+fn create_new_branch(next: &mut UserState) {
+    let (dialect, settings) = next
+        .branches
+        .iter()
+        .find(|b| b.id == next.active_branch_id)
+        .map(|b| (b.dialect, b.settings.clone()))
+        .unwrap_or_else(|| (next.current_dialect(), BranchSettings::default()));
+    let plan_id = next.active_branch_plan_id();
+    let branch = ConversationBranch::new(None, None, None, dialect, vec![], plan_id, settings);
+    push_active_branch(next, branch);
+}
+
+fn switch_branch(next: &mut UserState, branch_id: Uuid) {
+    next.active_branch_id = branch_id;
+    // Update selected_language to match the branch's dialect
+    if let Some(branch) = next.branches.iter().find(|b| b.id == branch_id) {
+        next.selected_language = branch.dialect.language();
+    }
+}
+
+fn delete_branch(next: &mut UserState, branch_id: Uuid) {
+    Arc::make_mut(&mut next.branches).retain(|b| b.id != branch_id);
+    if next.active_branch_id == branch_id {
+        next.active_branch_id = next
+            .branches
+            .first()
+            .map(|b| b.id)
+            .unwrap_or(next.active_branch_id);
     }
 }
 
 pub(crate) fn reduce_branch(next: &mut UserState, action: BranchAction) {
     use BranchAction::*;
-    use std::sync::Arc;
     match action {
         ActivityGenerated {
             branch_id,
             expected_head,
             definition,
-        } => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == branch_id)
-                && branch.leaf_message_id == expected_head
-                && !branch
-                    .activity_snapshots
-                    .last()
-                    .is_some_and(|s| s.is_active())
-            {
-                branch
-                    .activity_snapshots
-                    .push(dialect_coach_shared::ActivitySnapshot::new(definition));
-            }
-        }
+        } => activity_generated(next, branch_id, expected_head, definition),
         ActivityChecked { origin, analysis } => {
             apply_activity_check(next, &origin, analysis.goal_completion.as_deref());
         }
         EndActivity {
             branch_id,
             activity_id,
-        } => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == branch_id)
-                && let Some(current) = branch.activity_snapshots.last()
-                && current.is_active()
-                && current.definition.activity_id == activity_id
-            {
-                let mut closed = current.clone();
-                closed.snapshot_id = uuid::Uuid::new_v4();
-                closed.lifecycle = dialect_coach_shared::ActivityLifecycle::Closed {
-                    closed_at: chrono::Utc::now(),
-                };
-                branch.activity_snapshots.push(closed);
-            }
-        }
-        Create(message_id) => {
-            // Get parent branch settings before mutable borrow
-            let parent_settings = next
-                .branches
-                .iter()
-                .find(|b| b.id == next.active_branch_id)
-                .map(|b| b.settings.clone())
-                .unwrap_or_default();
-
-            // Update the current branch's parent_message_id if it's None
-            if let Some(current_branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == next.active_branch_id)
-                && current_branch.parent_message_id.is_none()
-            {
-                current_branch.parent_message_id = Some(message_id);
-            }
-
-            // Create new branch with dialect from the branching message
-            let fallback_dialect = next.active_branch_dialect();
-            let dialect = next
-                .conversation_history
-                .iter()
-                .find(|m| m.id == message_id)
-                .map(|m| m.metadata.dialect)
-                .unwrap_or(fallback_dialect);
-            let message_ids = next
-                .get_path_to_message(Some(message_id))
-                .into_iter()
-                .map(|m| m.id)
-                .collect();
-            let plan_id = next.active_branch_plan_id();
-            // Inherit settings from parent branch
-            let mut new_branch = ConversationBranch::new(
-                Some(message_id),
-                None,
-                Some(message_id),
-                dialect,
-                message_ids,
-                plan_id,
-                parent_settings,
-            );
-            if let Some(message) = next
-                .conversation_history
-                .iter()
-                .find(|m| m.id == message_id)
-                && let Some(snapshot_id) = message.activity_snapshot_id
-                && let Some(parent) = next.branches.iter().find(|b| b.id == next.active_branch_id)
-                && let Some(index) = parent
-                    .activity_snapshots
-                    .iter()
-                    .position(|s| s.snapshot_id == snapshot_id)
-            {
-                new_branch.activity_snapshots = parent.activity_snapshots[..=index].to_vec();
-            }
-            let new_branch_id = new_branch.id;
-            Arc::make_mut(&mut next.branches).push(new_branch);
-            next.active_branch_id = new_branch_id;
-        }
-        CreateNew => {
-            let (dialect, settings) = next
-                .branches
-                .iter()
-                .find(|b| b.id == next.active_branch_id)
-                .map(|b| (b.dialect, b.settings.clone()))
-                .unwrap_or_else(|| (next.current_dialect(), BranchSettings::default()));
-
-            let plan_id = next.active_branch_plan_id();
-            let new_branch =
-                ConversationBranch::new(None, None, None, dialect, vec![], plan_id, settings);
-            let new_branch_id = new_branch.id;
-            Arc::make_mut(&mut next.branches).push(new_branch);
-            next.active_branch_id = new_branch_id;
-        }
-        Switch(branch_id) => {
-            next.active_branch_id = branch_id;
-            // Update selected_language to match the branch's dialect
-            if let Some(branch) = next.branches.iter().find(|b| b.id == branch_id) {
-                next.selected_language = branch.dialect.language();
-            }
-        }
-        Delete(branch_id) => {
-            Arc::make_mut(&mut next.branches).retain(|b| b.id != branch_id);
-
-            if next.active_branch_id == branch_id {
-                next.active_branch_id = next
-                    .branches
-                    .first()
-                    .map(|b| b.id)
-                    .unwrap_or(next.active_branch_id);
-            }
-        }
+        } => end_activity(next, branch_id, activity_id),
+        Create(message_id) => create_branch(next, message_id),
+        CreateNew => create_new_branch(next),
+        Switch(branch_id) => switch_branch(next, branch_id),
+        Delete(branch_id) => delete_branch(next, branch_id),
         Rename(branch_id, name) => {
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == branch_id)
-            {
+            if let Some(branch) = branch_mut(next, branch_id) {
                 branch.name = Some(name);
             }
         }
     }
 }
 
+fn plan_mut(next: &mut UserState, id: Uuid) -> Option<&mut LanguagePlan> {
+    Arc::make_mut(&mut next.language_plans)
+        .iter_mut()
+        .find(|p| p.id == id)
+}
+
+fn set_active_plan(next: &mut UserState, plan_id: Option<Uuid>) {
+    let active_branch_id = next.active_branch_id;
+    if let Some(branch) = branch_mut(next, active_branch_id) {
+        branch.active_plan_id = plan_id;
+    }
+    if let Some(pid) = plan_id {
+        if let Some(plan) = plan_mut(next, pid) {
+            plan.start();
+        }
+        activate_step_items(next, pid);
+    }
+}
+
+fn advance_plan_step(next: &mut UserState, plan_id: Uuid) {
+    if let Some(plan) = plan_mut(next, plan_id) {
+        plan.advance_step();
+    }
+    // Activate the new step's items after advancing
+    activate_step_items(next, plan_id);
+}
+
+fn update_plan(next: &mut UserState, updated_plan: LanguagePlan) {
+    let Some(plan_idx) = next
+        .language_plans
+        .iter()
+        .position(|p| p.id == updated_plan.id)
+    else {
+        log::error!(
+            "Failed to update plan: Plan not found with ID {}",
+            updated_plan.id
+        );
+        return;
+    };
+    log::info!(
+        "Updating plan: {} ({})",
+        updated_plan.title,
+        updated_plan.id
+    );
+    Arc::make_mut(&mut next.language_plans)[plan_idx] = updated_plan;
+}
+
 pub(crate) fn reduce_plan(next: &mut UserState, action: PlanAction) {
     use PlanAction::*;
-    use std::sync::Arc;
     match action {
-        Add(plan) => {
-            Arc::make_mut(&mut next.language_plans).push(plan);
-        }
-        Delete(plan_id) => {
-            Arc::make_mut(&mut next.language_plans).retain(|p| p.id != plan_id);
-        }
-        SetActive(plan_id) => {
-            let active_branch_id = next.active_branch_id;
-            if let Some(branch) = Arc::make_mut(&mut next.branches)
-                .iter_mut()
-                .find(|b| b.id == active_branch_id)
-            {
-                branch.active_plan_id = plan_id;
-            }
-
-            if let Some(pid) = plan_id {
-                if let Some(plan) = Arc::make_mut(&mut next.language_plans)
-                    .iter_mut()
-                    .find(|p| p.id == pid)
-                {
-                    plan.start();
-                }
-                activate_step_items(next, pid);
-            }
-        }
-        AdvanceStep(plan_id) => {
-            if let Some(plan) = Arc::make_mut(&mut next.language_plans)
-                .iter_mut()
-                .find(|p| p.id == plan_id)
-            {
-                plan.advance_step();
-            }
-            // Activate the new step's items after advancing
-            activate_step_items(next, plan_id);
-        }
-        ActivateStep(plan_id) => {
-            activate_step_items(next, plan_id);
-        }
-        Update(updated_plan) => {
-            if let Some(plan_idx) = next
-                .language_plans
-                .iter()
-                .position(|p| p.id == updated_plan.id)
-            {
-                log::info!(
-                    "Updating plan: {} ({})",
-                    updated_plan.title,
-                    updated_plan.id
-                );
-                Arc::make_mut(&mut next.language_plans)[plan_idx] = updated_plan;
-            } else {
-                log::error!(
-                    "Failed to update plan: Plan not found with ID {}",
-                    updated_plan.id
-                );
-            }
-        }
+        Add(plan) => Arc::make_mut(&mut next.language_plans).push(plan),
+        Delete(plan_id) => Arc::make_mut(&mut next.language_plans).retain(|p| p.id != plan_id),
+        SetActive(plan_id) => set_active_plan(next, plan_id),
+        AdvanceStep(plan_id) => advance_plan_step(next, plan_id),
+        ActivateStep(plan_id) => activate_step_items(next, plan_id),
+        Update(updated_plan) => update_plan(next, updated_plan),
     }
 }
 
@@ -559,40 +589,75 @@ fn edit_goals(
     }
 }
 
-fn apply_activity_check(
-    next: &mut UserState,
+fn checked_snapshot(
+    branch: &ConversationBranch,
     origin: &super::actions::ReplyOrigin,
-    completion: Option<&[bool]>,
-) {
-    use std::sync::Arc;
-    let (Some(expected), Some(completion)) = (&origin.activity, completion) else {
-        return;
-    };
-    let Some(branch) = Arc::make_mut(&mut next.branches)
-        .iter_mut()
-        .find(|b| b.id == origin.branch_id)
-    else {
-        return;
-    };
-    let Some(current) = branch.activity_snapshots.last() else {
-        return;
-    };
+    expected_id: Uuid,
+    completion: &[bool],
+) -> Option<ActivitySnapshot> {
+    let current = branch.activity_snapshots.last()?;
     if !current.is_active()
-        || current.snapshot_id != expected.snapshot.snapshot_id
+        || current.snapshot_id != expected_id
         || current.definition.goals.len() != completion.len()
         || origin
             .checked_head
             .is_some_and(|id| !branch.message_ids.contains(&id))
     {
-        return;
+        return None;
     }
     let mut snapshot = current.clone();
-    snapshot.snapshot_id = uuid::Uuid::new_v4();
+    snapshot.snapshot_id = Uuid::new_v4();
     snapshot.last_checked_message_id = origin.checked_head;
     for (goal, done) in snapshot.definition.goals.iter_mut().zip(completion) {
         goal.completed = Some(*done && !goal.goal.trim().is_empty());
     }
-    branch.activity_snapshots.push(snapshot);
+    Some(snapshot)
+}
+
+fn apply_activity_check(
+    next: &mut UserState,
+    origin: &super::actions::ReplyOrigin,
+    completion: Option<&[bool]>,
+) {
+    let (Some(expected), Some(completion)) = (&origin.activity, completion) else {
+        return;
+    };
+    let Some(branch) = branch_mut(next, origin.branch_id) else {
+        return;
+    };
+    let expected_id = expected.snapshot.snapshot_id;
+    if let Some(snapshot) = checked_snapshot(branch, origin, expected_id, completion) {
+        branch.activity_snapshots.push(snapshot);
+    }
+}
+
+fn has_scores(analysis: &AgentAnalysis) -> bool {
+    !analysis.mistake_scores.is_empty()
+        || !analysis.explained_scores.is_empty()
+        || !analysis.translated_scores.is_empty()
+        || !analysis.exploratory_scores.is_empty()
+}
+
+fn learn_from_reply(
+    next: &mut UserState,
+    content: &dialect_coach_shared::AgentResponse,
+    origin: &super::actions::ReplyOrigin,
+) {
+    let items = LearningAction::AddItems(
+        content.mistakes.clone().unwrap_or_default(),
+        content.explained.clone().unwrap_or_default(),
+        content.translated.clone().unwrap_or_default(),
+        content.exploratory.clone().unwrap_or_default(),
+    );
+    reduce_learning_at(next, items, origin.dialect, origin.plan_id);
+    let Some(analysis) = &content.analysis else {
+        return;
+    };
+    if has_scores(analysis) {
+        let scores = LearningAction::UpdateScores(analysis.clone());
+        reduce_learning_at(next, scores, origin.dialect, origin.plan_id);
+    }
+    apply_activity_check(next, origin, analysis.goal_completion.as_deref());
 }
 
 fn apply_reply(
@@ -604,32 +669,7 @@ fn apply_reply(
         return;
     }
     if let dialect_coach_shared::MessageContent::AgentMessage { content } = &message.content {
-        reduce_learning_at(
-            next,
-            LearningAction::AddItems(
-                content.mistakes.clone().unwrap_or_default(),
-                content.explained.clone().unwrap_or_default(),
-                content.translated.clone().unwrap_or_default(),
-                content.exploratory.clone().unwrap_or_default(),
-            ),
-            origin.dialect,
-            origin.plan_id,
-        );
-        if let Some(analysis) = &content.analysis {
-            if !analysis.mistake_scores.is_empty()
-                || !analysis.explained_scores.is_empty()
-                || !analysis.translated_scores.is_empty()
-                || !analysis.exploratory_scores.is_empty()
-            {
-                reduce_learning_at(
-                    next,
-                    LearningAction::UpdateScores(analysis.clone()),
-                    origin.dialect,
-                    origin.plan_id,
-                );
-            }
-            apply_activity_check(next, &origin, analysis.goal_completion.as_deref());
-        }
+        learn_from_reply(next, content, &origin);
     }
     add_message_to_branch(next, message, origin.branch_id);
 }
@@ -781,36 +821,58 @@ mod tests {
     }
 
     #[test]
-    fn test_promote_plan_items() {
+    fn portuguese_switching_and_reload_preserve_separate_branches() {
         let mut state = UserState::new(Uuid::new_v4());
-        let dialect = state.active_branch_dialect();
-        let mut plan = LanguagePlan::new(
-            "Test Plan".to_string(),
-            dialect,
-            Some("Beginner".to_string()),
-            vec![],
-        );
+        state.show_experimental_dialects = true;
+        let spanish_branch = state.active_branch_id;
+        change_language(&mut state, Language::Portuguese);
+        let portuguese_branch = state.active_branch_id;
+        assert_ne!(spanish_branch, portuguese_branch);
+        assert_eq!(state.current_dialect(), Dialect::PortugueseEuropean);
+        reduce_settings(&mut state, ChangeFormality(Formality::Formal));
+        change_language(&mut state, Language::Spanish);
+        assert_eq!(state.active_branch_id, spanish_branch);
+        let mut loaded: UserState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(loaded, state);
+        change_language(&mut loaded, Language::Portuguese);
+        assert_eq!(loaded.active_branch_id, portuguese_branch);
+        assert_eq!(loaded.active_branch_settings().formality, Formality::Formal);
+    }
 
-        let mistake = Mistake::new(
+    fn spelling_mistake() -> Mistake {
+        Mistake::new(
             "mistake".to_string(),
             "correction".to_string(),
             MistakeCategory::SpellingError {
                 context: "ctx".to_string(),
             },
-        );
-        let plan_item = LearningItem::new(LearningItemType::Mistake(mistake.clone()), dialect);
+        )
+    }
 
-        plan.steps.push(PlanStep::new(
-            1,
-            "Step 1".to_string(),
+    fn learning_step(number: usize, title: &str, items: Vec<LearningItem>, text: &str) -> PlanStep {
+        PlanStep::new(
+            number,
+            title.to_string(),
             StepType::Learning {
-                content: PlanContent {
-                    items: vec![plan_item.clone()],
-                },
+                content: PlanContent { items },
             },
-            "Learn this".to_string(),
-        ));
+            text.to_string(),
+        )
+    }
 
+    fn plan_with_item(state: &UserState) -> (LanguagePlan, Mistake, LearningItem) {
+        let dialect = state.active_branch_dialect();
+        let beginner = Some("Beginner".to_string());
+        let mut plan = LanguagePlan::new("Test Plan".to_string(), dialect, beginner, vec![]);
+        let mistake = spelling_mistake();
+        let item = LearningItem::new(LearningItemType::Mistake(mistake.clone()), dialect);
+        plan.steps
+            .push(learning_step(1, "Step 1", vec![item.clone()], "Learn this"));
+        (plan, mistake, item)
+    }
+
+    fn install_plan(state: &mut UserState, plan: &LanguagePlan) {
         Arc::make_mut(&mut state.language_plans).push(plan.clone());
         if let Some(branch) = Arc::make_mut(&mut state.branches)
             .iter_mut()
@@ -818,6 +880,13 @@ mod tests {
         {
             branch.active_plan_id = Some(plan.id);
         }
+    }
+
+    #[test]
+    fn test_promote_plan_items() {
+        let mut state = UserState::new(Uuid::new_v4());
+        let (plan, mistake, _) = plan_with_item(&state);
+        install_plan(&mut state, &plan);
 
         let mut analysis = AgentAnalysis::default();
         analysis
@@ -834,51 +903,12 @@ mod tests {
     #[test]
     fn test_check_step_completion() {
         let mut state = UserState::new(Uuid::new_v4());
-        let dialect = state.active_branch_dialect();
-        let mut plan = LanguagePlan::new(
-            "Test Plan".to_string(),
-            dialect,
-            Some("Beginner".to_string()),
-            vec![],
-        );
-
-        let mistake = Mistake::new(
-            "mistake".to_string(),
-            "correction".to_string(),
-            MistakeCategory::SpellingError {
-                context: "ctx".to_string(),
-            },
-        );
-        let plan_item = LearningItem::new(LearningItemType::Mistake(mistake.clone()), dialect);
+        let (mut plan, _, plan_item) = plan_with_item(&state);
         let mut active_item = plan_item.clone();
         active_item.score = 50;
-
-        plan.steps.push(PlanStep::new(
-            1,
-            "Step 1".to_string(),
-            StepType::Learning {
-                content: PlanContent {
-                    items: vec![plan_item.clone()],
-                },
-            },
-            "Learn this".to_string(),
-        ));
-        plan.steps.push(PlanStep::new(
-            2,
-            "Step 2".to_string(),
-            StepType::Learning {
-                content: PlanContent { items: vec![] },
-            },
-            "Next Step".to_string(),
-        ));
-
-        Arc::make_mut(&mut state.language_plans).push(plan.clone());
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
-            branch.active_plan_id = Some(plan.id);
-        }
+        plan.steps
+            .push(learning_step(2, "Step 2", vec![], "Next Step"));
+        install_plan(&mut state, &plan);
         Arc::make_mut(&mut state.learning_items).push(active_item);
 
         // Verification: current index should be 0
@@ -897,41 +927,8 @@ mod tests {
     #[test]
     fn test_activate_step_promotion() {
         let mut state = UserState::new(Uuid::new_v4());
-        let dialect = state.active_branch_dialect();
-        let mut plan = LanguagePlan::new(
-            "Test Plan".to_string(),
-            dialect,
-            Some("Beginner".to_string()),
-            vec![],
-        );
-
-        let mistake = Mistake::new(
-            "mistake".to_string(),
-            "correction".to_string(),
-            MistakeCategory::SpellingError {
-                context: "ctx".to_string(),
-            },
-        );
-        let plan_item = LearningItem::new(LearningItemType::Mistake(mistake.clone()), dialect);
-
-        plan.steps.push(PlanStep::new(
-            1,
-            "Step 1".to_string(),
-            StepType::Learning {
-                content: PlanContent {
-                    items: vec![plan_item.clone()],
-                },
-            },
-            "Learn this".to_string(),
-        ));
-
-        Arc::make_mut(&mut state.language_plans).push(plan.clone());
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
-            branch.active_plan_id = Some(plan.id);
-        }
+        let (plan, mistake, _) = plan_with_item(&state);
+        install_plan(&mut state, &plan);
 
         // Initially no items
         assert!(state.learning_items.is_empty());

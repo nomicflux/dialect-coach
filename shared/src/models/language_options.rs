@@ -262,6 +262,8 @@ fn has_dialect_pronunciation_guide(dialect: Dialect) -> bool {
             | Dialect::TurkishCypriot
             | Dialect::SwahiliNairobi
             | Dialect::SwahiliKiunguja
+            | Dialect::PortugueseEuropean
+            | Dialect::PortugueseBrazilian
     )
 }
 
@@ -590,6 +592,8 @@ mod tests {
             Dialect::TurkishCypriot,
             Dialect::SwahiliNairobi,
             Dialect::SwahiliKiunguja,
+            Dialect::PortugueseEuropean,
+            Dialect::PortugueseBrazilian,
         ] {
             assert!(needs_pronunciation_text(dialect, &None));
         }

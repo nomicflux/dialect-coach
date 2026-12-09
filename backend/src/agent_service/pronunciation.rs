@@ -112,9 +112,11 @@ fn pronunciation_instructions(
 
 fn build_pronunciation_system_for_language(dialect: Dialect) -> String {
     match dialect.language() {
-        Language::Spanish | Language::Malay | Language::Turkish | Language::Swahili => {
-            build_respelling_pronunciation_system(dialect.name())
-        }
+        Language::Spanish
+        | Language::Malay
+        | Language::Turkish
+        | Language::Swahili
+        | Language::Portuguese => build_respelling_pronunciation_system(dialect.name()),
         Language::French => build_french_pronunciation_system(dialect.name()),
         _ => String::new(),
     }
@@ -374,6 +376,13 @@ mod tests {
         let content = build_pronunciation_system_content(Dialect::SwahiliNairobi, &None);
         assert!(content.contains("actual Nairobi Kiswahili pronunciation"));
         assert!(content.contains("implosive"));
+    }
+
+    #[test]
+    fn test_system_content_portuguese_has_respelling_and_guide() {
+        let content = build_pronunciation_system_content(Dialect::PortugueseBrazilian, &None);
+        assert!(content.contains("actual Brazilian Portuguese pronunciation"));
+        assert!(content.contains("pɾeziˈdẽtʃi"));
     }
 
     #[test]

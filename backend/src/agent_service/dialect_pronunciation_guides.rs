@@ -139,6 +139,28 @@ const ZANZIBAR_KISWAHILI_GUIDE: &str = r#"
 - ng' = [ŋ]
 "#;
 
+const EUROPEAN_PORTUGUESE_GUIDE: &str = r#"
+- Unstressed /a e o/ are raised to [ɐ ɨ u], while /ɛ ɔ/ stay; [ɨ] is often dropped: "presidente" = [pɾɨziˈðẽtɨ]
+- Word-initial unstressed e is often [i]: "energia" → [inɨɾˈʒiɐ]
+- Syllable-final s is postalveolar: [ʃ] before voiceless consonants and word-finally, [ʒ] before voiced ones: "pasto" = [ˈpaʃtu]
+- t and d do not affricate: "presidente" ends in [tɨ]
+- /l/ is velarized [ɫ] in every position, even before front vowels
+- In northern and central Portugal, /b d ɡ/ become [β ð ɣ], except word-initially and after nasal vowels
+- In Greater Lisbon, ei is [ɐj] ("roupeiro" → [ʁoˈpɐjɾu]), and e before palatals may centralize ("vejo" → [ˈvɐ(j)ʒu])
+- rr and word-initial r are typically uvular [ʁ]; the alveolar trill [r] remains common in some dialects
+- Nasal diphthongs: "mãe" [ˈmɐ̃j̃], "pão" [ˈpɐ̃w̃], "põe" [ˈpõj̃]; in Greater Lisbon [ẽj̃] has merged with [ɐ̃j̃]
+"#;
+
+const BRAZILIAN_PORTUGUESE_GUIDE: &str = r#"
+- In most dialects, t and d → [tʃ dʒ] before [i] and [ĩ], including a final unstressed e: "presidente" = [pɾeziˈdẽtʃi]; also "tio"
+- Unstressed /a e o/ before the final syllable stay full; final syllables have only [ɐ i u]
+- In most dialects, syllable-final /l/ → [w]; the far south keeps [l]
+- Syllable-final r is a voiceless fricative ([h]/[x]) in many dialects (Brasília, Minas Gerais, the North and Northeast), and is often dropped in infinitives; rural "caipira" speech in São Paulo uses an approximant [ɻ]
+- An epenthetic [i] sometimes appears between consonants in learned words and borrowings: "adverso" → [adʒiˈvɛʁsu]
+- Rio de Janeiro makes syllable-final s postalveolar before consonants; dialects without that keep [s]: "paz" = [pa(j)s] (Rio [pa(j)ʃ]), with an optional [j] glide
+- Vowels nasalize before a nasal consonant in the next syllable: "soma" [ˈsõmɐ]; nasal palatal: "ninho" [ˈnĩj̃u]
+"#;
+
 const TAJIK_GUIDE: &str = r#"
 - Keep қ /q/, ғ /ʁ/ and ӯ /ɵ̞/ distinct
 - Colloquial speech contracts the written forms
@@ -157,6 +179,7 @@ pub fn build_dialect_pronunciation_guide(dialect: Dialect) -> &'static str {
         Language::Swahili => swahili_guide(dialect),
         Language::Persian => persian_guide(dialect),
         Language::Mandarin => "",
+        Language::Portuguese => portuguese_guide(dialect),
         Language::Zulu | Language::Xhosa | Language::Vietnamese | Language::Thai => "",
     }
 }
@@ -216,6 +239,14 @@ fn swahili_guide(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::SwahiliNairobi => NAIROBI_KISWAHILI_GUIDE,
         Dialect::SwahiliKiunguja => ZANZIBAR_KISWAHILI_GUIDE,
+        _ => "",
+    }
+}
+
+fn portuguese_guide(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::PortugueseEuropean => EUROPEAN_PORTUGUESE_GUIDE,
+        Dialect::PortugueseBrazilian => BRAZILIAN_PORTUGUESE_GUIDE,
         _ => "",
     }
 }
@@ -361,5 +392,19 @@ mod tests {
         let guide = build_dialect_pronunciation_guide(Dialect::PersianTajik);
         assert!(!guide.is_empty());
         assert!(guide.contains("tu-ra didam"));
+    }
+
+    #[test]
+    fn test_guide_european_portuguese() {
+        let guide = build_dialect_pronunciation_guide(Dialect::PortugueseEuropean);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("pɾɨziˈðẽtɨ"));
+    }
+
+    #[test]
+    fn test_guide_brazilian_portuguese() {
+        let guide = build_dialect_pronunciation_guide(Dialect::PortugueseBrazilian);
+        assert!(!guide.is_empty());
+        assert!(guide.contains("pɾeziˈdẽtʃi"));
     }
 }

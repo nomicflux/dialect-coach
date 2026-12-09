@@ -25,8 +25,9 @@ pub enum UserStateVersion {
     V10Mandarin,
     V11ZuluXhosa,
     V12Vietnamese,
-    #[default]
     V13Thai,
+    #[default]
+    V14Portuguese,
 }
 
 pub type UserStateV1 = UserState;
@@ -39,7 +40,7 @@ pub struct UserV1Data {
 }
 
 pub const CURRENT_USER_VERSION: UserVersion = UserVersion::V2Admin;
-pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V13Thai;
+pub const CURRENT_USER_STATE_VERSION: UserStateVersion = UserStateVersion::V14Portuguese;
 
 /// Generic wrapper for versioned data stored in sled
 /// Stores the version enum and raw JSON data separately.
@@ -150,6 +151,12 @@ pub const USER_STATE_MIGRATIONS: &[UserStateMigrationStep] = &[
         forward: v12_to_v13_forward,
         backward: v12_to_v13_backward,
     },
+    UserStateMigrationStep {
+        from: UserStateVersion::V13Thai,
+        to: UserStateVersion::V14Portuguese,
+        forward: v13_to_v14_forward,
+        backward: v13_to_v14_backward,
+    },
 ];
 
 // ============ V1 → V2 Migration Functions ============
@@ -167,36 +174,33 @@ fn v1_to_v2_backward(mut data: serde_json::Value) -> serde_json::Value {
 }
 
 fn wrap_learning_items_in_conversation_history(data: &mut serde_json::Value) {
-    let history = match data
+    let Some(history) = data
         .get_mut("conversation_history")
         .and_then(|v| v.as_array_mut())
-    {
-        Some(h) => h,
-        None => {
-            tracing::debug!("V1→V2 migration: no conversation_history found");
-            return;
-        }
+    else {
+        tracing::debug!("V1→V2 migration: no conversation_history found");
+        return;
     };
 
     tracing::debug!("V1→V2 migration: processing {} messages", history.len());
     let mut wrapped_count = 0;
 
-    for msg in history {
-        // Path: msg["content"]["AgentMessage"]["content"] = AgentResponse
-        if let Some(agent_response) = msg
-            .get_mut("content")
-            .and_then(|c| c.get_mut("AgentMessage"))
-            .and_then(|am| am.get_mut("content"))
-        {
-            wrap_items_with_scores(agent_response);
-            wrapped_count += 1;
-        }
+    for agent_response in history.iter_mut().filter_map(agent_response_mut) {
+        wrap_items_with_scores(agent_response);
+        wrapped_count += 1;
     }
 
     tracing::debug!(
         "V1→V2 migration: wrapped items in {} agent messages",
         wrapped_count
     );
+}
+
+fn agent_response_mut(msg: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
+    // Path: msg["content"]["AgentMessage"]["content"] = AgentResponse
+    msg.get_mut("content")
+        .and_then(|c| c.get_mut("AgentMessage"))
+        .and_then(|am| am.get_mut("content"))
 }
 
 fn unwrap_learning_items_in_conversation_history(data: &mut serde_json::Value) {
@@ -375,30 +379,18 @@ fn v3_to_v4_backward(mut data: serde_json::Value) -> serde_json::Value {
 }
 
 fn add_settings_to_branches(data: &mut serde_json::Value) {
-    let formality = data
-        .get("formality")
-        .cloned()
-        .unwrap_or(serde_json::json!("informal"));
-    let teaching_mode = data
-        .get("teaching_mode")
-        .cloned()
-        .unwrap_or(serde_json::json!("immersive"));
-    let language_options = data
-        .get("language_options")
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
+    let formality = value_or(data, "formality", serde_json::json!("informal"));
+    let teaching_mode = value_or(data, "teaching_mode", serde_json::json!("immersive"));
+    let language_options = value_or(data, "language_options", serde_json::json!({}));
     let dialect_levels = data
         .get("dialect_levels")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
 
-    let branches = match data.get_mut("branches").and_then(|v| v.as_array_mut()) {
-        Some(b) => b,
-        None => {
-            tracing::debug!("V3→V4 migration: no branches found");
-            return;
-        }
+    let Some(branches) = data.get_mut("branches").and_then(|v| v.as_array_mut()) else {
+        tracing::debug!("V3→V4 migration: no branches found");
+        return;
     };
 
     tracing::debug!("V3→V4 migration: processing {} branches", branches.len());
@@ -445,6 +437,14 @@ fn remove_settings_from_root(data: &mut serde_json::Value) {
     }
 }
 
+fn value_or(
+    source: &serde_json::Value,
+    key: &str,
+    default: serde_json::Value,
+) -> serde_json::Value {
+    source.get(key).cloned().unwrap_or(default)
+}
+
 fn extract_settings_from_branches(data: &mut serde_json::Value) {
     let branches = match data.get("branches").and_then(|v| v.as_array()).cloned() {
         Some(b) if !b.is_empty() => b,
@@ -460,33 +460,25 @@ fn extract_settings_from_branches(data: &mut serde_json::Value) {
 
     // Extract settings from first branch
     if let Some(settings) = branches[0].get("settings") {
-        data["formality"] = settings
-            .get("formality")
-            .cloned()
-            .unwrap_or(serde_json::json!("informal"));
-        data["teaching_mode"] = settings
-            .get("teaching_mode")
-            .cloned()
-            .unwrap_or(serde_json::json!("immersive"));
-        data["language_options"] = settings
-            .get("language_options")
-            .cloned()
-            .unwrap_or(serde_json::json!({}));
+        data["formality"] = value_or(settings, "formality", serde_json::json!("informal"));
+        data["teaching_mode"] = value_or(settings, "teaching_mode", serde_json::json!("immersive"));
+        data["language_options"] = value_or(settings, "language_options", serde_json::json!({}));
 
         // Reconstruct dialect_levels from all branches
-        let mut dialect_levels = Vec::new();
-        for branch in &branches {
-            if let (Some(dialect), Some(settings)) = (branch.get("dialect"), branch.get("settings"))
-                && let Some(level) = settings.get("language_level")
-            {
-                dialect_levels.push(serde_json::json!({
-                    "dialect": dialect,
-                    "level": level
-                }));
-            }
-        }
-        data["dialect_levels"] = serde_json::json!(dialect_levels);
+        data["dialect_levels"] = reconstruct_dialect_levels(&branches);
     }
+}
+
+fn reconstruct_dialect_levels(branches: &[serde_json::Value]) -> serde_json::Value {
+    let levels: Vec<serde_json::Value> = branches
+        .iter()
+        .filter_map(|branch| {
+            let dialect = branch.get("dialect")?;
+            let level = branch.get("settings")?.get("language_level")?;
+            Some(serde_json::json!({ "dialect": dialect, "level": level }))
+        })
+        .collect();
+    serde_json::json!(levels)
 }
 
 fn remove_settings_from_branches(data: &mut serde_json::Value) {
@@ -581,6 +573,13 @@ fn v5_to_v6_forward(data: serde_json::Value) -> serde_json::Value {
 }
 
 fn v5_to_v6_backward(mut data: serde_json::Value) -> serde_json::Value {
+    remove_activity_snapshots(&mut data);
+    remove_goal_completed(&mut data);
+    remove_message_activity_fields(&mut data);
+    data
+}
+
+fn remove_activity_snapshots(data: &mut serde_json::Value) {
     if let Some(branches) = data.get_mut("branches").and_then(|v| v.as_array_mut()) {
         for branch in branches {
             if let Some(object) = branch.as_object_mut() {
@@ -588,6 +587,9 @@ fn v5_to_v6_backward(mut data: serde_json::Value) -> serde_json::Value {
             }
         }
     }
+}
+
+fn remove_goal_completed(data: &mut serde_json::Value) {
     if let Some(goals) = data
         .get_mut("learning_goals")
         .and_then(|v| v.as_array_mut())
@@ -598,6 +600,9 @@ fn v5_to_v6_backward(mut data: serde_json::Value) -> serde_json::Value {
             }
         }
     }
+}
+
+fn remove_message_activity_fields(data: &mut serde_json::Value) {
     if let Some(messages) = data
         .get_mut("conversation_history")
         .and_then(|v| v.as_array_mut())
@@ -614,7 +619,6 @@ fn v5_to_v6_backward(mut data: serde_json::Value) -> serde_json::Value {
             }
         }
     }
-    data
 }
 
 const V7_LANGUAGES: [Language; 3] = [Language::Malay, Language::Turkish, Language::Swahili];
@@ -688,6 +692,14 @@ fn v12_to_v13_backward(data: serde_json::Value) -> serde_json::Value {
     let mut data = delete_language_data(data, &[Language::Thai]);
     strip_language_option_field(&mut data, "thai_script");
     data
+}
+
+fn v13_to_v14_forward(data: serde_json::Value) -> serde_json::Value {
+    data
+}
+
+fn v13_to_v14_backward(data: serde_json::Value) -> serde_json::Value {
+    delete_language_data(data, &[Language::Portuguese])
 }
 
 fn strip_language_option_field(data: &mut serde_json::Value, field: &str) {
@@ -848,7 +860,7 @@ mod tests {
 
     #[test]
     fn test_user_state_version_default() {
-        assert_eq!(UserStateVersion::default(), UserStateVersion::V13Thai);
+        assert_eq!(UserStateVersion::default(), UserStateVersion::V14Portuguese);
     }
 
     #[test]
@@ -881,7 +893,7 @@ mod tests {
         let data = serde_json::json!({"user_id": "test-id", "learning_items": []});
         let versioned = VersionedData::<UserStateVersion>::new(data.clone());
 
-        assert_eq!(versioned.version, UserStateVersion::V13Thai);
+        assert_eq!(versioned.version, UserStateVersion::V14Portuguese);
         assert_eq!(versioned.data, data);
     }
 
@@ -1271,18 +1283,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_v1_to_v2_with_real_message_structure() {
-        // GUARD: Test migration with REAL serialized structures, not hand-crafted JSON.
-        // This ensures the migration handles actual Message/AgentResponse serialization.
-        //
-        // If this test fails after changing Message or AgentResponse:
-        // 1. Check that the migration path matches the actual JSON structure
-        // 2. The path is: msg["content"]["AgentMessage"]["content"]
-        // 3. Update the migration if the serialization structure changed
-
+    fn real_agent_response() -> crate::models::agent::AgentResponse {
         use crate::models::agent::{AgentResponse, Explained, Mistake, MistakeCategory};
-        use crate::models::{Dialect, Formality, Language, Message, MessageMetadata, TeachingMode};
 
         // Create a REAL AgentResponse with learning items
         let mistake = Mistake::new(
@@ -1295,15 +1297,29 @@ mod tests {
         let explained = Explained::new("órale".to_string(), "slang".to_string());
 
         // Create AgentResponse with V2 format (tuples)
-        let agent_response = AgentResponse {
+        AgentResponse {
             response: "Test response".to_string(),
-            mistakes: Some(vec![(mistake.clone(), 5)]),
-            explained: Some(vec![(explained.clone(), 0)]),
+            mistakes: Some(vec![(mistake, 5)]),
+            explained: Some(vec![(explained, 0)]),
             translated: None,
             exploratory: None,
             analysis: None,
             pronunciation_text: None,
-        };
+        }
+    }
+
+    fn downgrade_items(content: &mut serde_json::Value, key: &str) {
+        if let Some(items) = content.get_mut(key).and_then(|v| v.as_array_mut()) {
+            let downgraded: Vec<serde_json::Value> = items
+                .drain(..)
+                .filter_map(|tuple| tuple.as_array().and_then(|arr| arr.first().cloned()))
+                .collect();
+            *items = downgraded;
+        }
+    }
+
+    fn v1_message_json() -> serde_json::Value {
+        use crate::models::{Dialect, Formality, Language, Message, MessageMetadata, TeachingMode};
 
         // Create a real Message
         let metadata = MessageMetadata::at_now(
@@ -1313,39 +1329,37 @@ mod tests {
             Dialect::SpanishMexican,
             uuid::Uuid::new_v4(),
         );
-        let message = Message::agent_message(agent_response, metadata, None);
+        let message = Message::agent_message(real_agent_response(), metadata, None);
 
         // Serialize the real message
-        let msg_json = serde_json::to_value(&message).unwrap();
-
         // Create V1 format by DOWNGRADING: unwrap tuples to just items
-        let mut v1_msg_json = msg_json.clone();
+        let mut v1_msg_json = serde_json::to_value(&message).unwrap();
         if let Some(content) = v1_msg_json
             .get_mut("content")
             .and_then(|c| c.get_mut("AgentMessage"))
             .and_then(|am| am.get_mut("content"))
         {
             // Downgrade mistakes from [[item, score], ...] to [item, ...]
-            if let Some(items) = content.get_mut("mistakes").and_then(|v| v.as_array_mut()) {
-                let downgraded: Vec<serde_json::Value> = items
-                    .drain(..)
-                    .filter_map(|tuple| tuple.as_array().and_then(|arr| arr.first().cloned()))
-                    .collect();
-                *items = downgraded;
-            }
-            if let Some(items) = content.get_mut("explained").and_then(|v| v.as_array_mut()) {
-                let downgraded: Vec<serde_json::Value> = items
-                    .drain(..)
-                    .filter_map(|tuple| tuple.as_array().and_then(|arr| arr.first().cloned()))
-                    .collect();
-                *items = downgraded;
-            }
+            downgrade_items(content, "mistakes");
+            downgrade_items(content, "explained");
         }
+        v1_msg_json
+    }
+
+    #[test]
+    fn test_v1_to_v2_with_real_message_structure() {
+        // GUARD: Test migration with REAL serialized structures, not hand-crafted JSON.
+        // This ensures the migration handles actual Message/AgentResponse serialization.
+        //
+        // If this test fails after changing Message or AgentResponse:
+        // 1. Check that the migration path matches the actual JSON structure
+        // 2. The path is: msg["content"]["AgentMessage"]["content"]
+        // 3. Update the migration if the serialization structure changed
 
         // Create V1 UserState with the downgraded message
         let v1_data = serde_json::json!({
             "user_id": uuid::Uuid::new_v4().to_string(),
-            "conversation_history": [v1_msg_json],
+            "conversation_history": [v1_message_json()],
             "learning_items": [],
             "branches": [],
             "active_branch_id": uuid::Uuid::nil().to_string(),
@@ -1367,6 +1381,30 @@ mod tests {
         );
     }
 
+    fn empty_agent_response() -> crate::models::agent::AgentResponse {
+        crate::models::agent::AgentResponse {
+            response: "test".to_string(),
+            mistakes: None,
+            explained: None,
+            translated: None,
+            exploratory: None,
+            analysis: None,
+            pronunciation_text: None,
+        }
+    }
+
+    fn expected_agent_response_fields() -> Vec<&'static str> {
+        vec![
+            "analysis",
+            "explained",
+            "exploratory",
+            "mistakes",
+            "pronunciation_text",
+            "response",
+            "translated",
+        ]
+    }
+
     #[test]
     fn test_agent_response_structure_snapshot() {
         // GUARD: Detect changes to AgentResponse that require migration.
@@ -1384,29 +1422,9 @@ mod tests {
         // DO NOT just update expected_fields without adding a migration!
         // Existing user data will fail to load.
 
-        use crate::models::agent::AgentResponse;
-
-        let response = AgentResponse {
-            response: "test".to_string(),
-            mistakes: None,
-            explained: None,
-            translated: None,
-            exploratory: None,
-            analysis: None,
-            pronunciation_text: None,
-        };
-
-        let json = serde_json::to_value(&response).unwrap();
+        let json = serde_json::to_value(empty_agent_response()).unwrap();
         let actual_fields = extract_field_names(&json);
-        let expected_fields = vec![
-            "analysis",
-            "explained",
-            "exploratory",
-            "mistakes",
-            "pronunciation_text",
-            "response",
-            "translated",
-        ];
+        let expected_fields = expected_agent_response_fields();
 
         assert!(
             actual_fields == expected_fields,
@@ -1532,33 +1550,27 @@ mod tests {
         assert_eq!(levels[1]["level"], "A2");
     }
 
-    #[test]
-    fn test_run_migrations_v1_to_v4() {
-        let v1_data = serde_json::json!({
+    fn v1_fixture() -> serde_json::Value {
+        serde_json::json!({
             "user_id": "test",
             "conversation_history": [{
                 "id": "msg-1",
-                "content": {
-                    "AgentMessage": {
-                        "content": {
-                            "mistakes": [{"id": "1"}]
-                        }
-                    }
-                }
+                "content": {"AgentMessage": {"content": {"mistakes": [{"id": "1"}]}}}
             }],
             "formality": "formal",
             "teaching_mode": "corrective",
             "language_options": {},
-            "dialect_levels": [
-                {"dialect": "spanish_mexican", "level": "B1"}
-            ],
+            "dialect_levels": [{"dialect": "spanish_mexican", "level": "B1"}],
             "branches": [{
                 "id": "00000000-0000-0000-0000-000000000001",
                 "dialect": "spanish_mexican"
             }]
-        });
+        })
+    }
 
-        let result = super::run_user_state_migrations(super::UserStateVersion::V1, v1_data);
+    #[test]
+    fn test_run_migrations_v1_to_v4() {
+        let result = super::run_user_state_migrations(super::UserStateVersion::V1, v1_fixture());
 
         // V2 changes: mistakes wrapped as tuples
         let history = result["conversation_history"].as_array().unwrap();
@@ -1566,18 +1578,7 @@ mod tests {
         assert!(mistakes[0].as_array().is_some());
 
         // V4 changes: settings moved to branch, removed from root
-        assert!(
-            result.get("formality").is_none(),
-            "formality should be removed from root"
-        );
-        assert!(
-            result.get("teaching_mode").is_none(),
-            "teaching_mode should be removed from root"
-        );
-        assert!(
-            result.get("dialect_levels").is_none(),
-            "dialect_levels should be removed from root"
-        );
+        assert_absent_from_root(&result, &["formality", "teaching_mode", "dialect_levels"]);
 
         let branches = result["branches"].as_array().unwrap();
         let settings = &branches[0]["settings"];
@@ -1591,6 +1592,22 @@ mod tests {
 
     // ============ V3 → V4 Migration Tests ============
 
+    const V3_ROOT_SETTINGS: [&str; 4] = [
+        "formality",
+        "teaching_mode",
+        "dialect_levels",
+        "language_options",
+    ];
+
+    fn assert_absent_from_root(data: &serde_json::Value, fields: &[&str]) {
+        for field in fields {
+            assert!(
+                data.get(field).is_none(),
+                "{field} should be removed from root"
+            );
+        }
+    }
+
     #[test]
     fn test_v3_to_v4_forward_adds_settings_to_branches() {
         let v3_data = serde_json::json!({
@@ -1598,13 +1615,8 @@ mod tests {
             "formality": "formal",
             "teaching_mode": "explanatory",
             "language_options": {"japanese_script": "Hiragana"},
-            "dialect_levels": [
-                {"dialect": "spanish_mexican", "level": {"Cefr": "C1"}}
-            ],
-            "branches": [{
-                "id": "00000000-0000-0000-0000-000000000001",
-                "dialect": "spanish_mexican"
-            }]
+            "dialect_levels": [{"dialect": "spanish_mexican", "level": {"Cefr": "C1"}}],
+            "branches": [{"id": "00000000-0000-0000-0000-000000000001", "dialect": "spanish_mexican"}]
         });
 
         let v4_data = super::v3_to_v4_forward(v3_data);
@@ -1624,10 +1636,7 @@ mod tests {
         );
 
         // Old fields should be removed from root
-        assert!(v4_data.get("formality").is_none());
-        assert!(v4_data.get("teaching_mode").is_none());
-        assert!(v4_data.get("dialect_levels").is_none());
-        assert!(v4_data.get("language_options").is_none());
+        assert_absent_from_root(&v4_data, &V3_ROOT_SETTINGS);
     }
 
     #[test]
@@ -1683,9 +1692,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_v3_to_v4_backward_extracts_settings_from_branch() {
-        let v4_data = serde_json::json!({
+    fn v4_fixture_with_settings() -> serde_json::Value {
+        serde_json::json!({
             "user_id": "test",
             "branches": [{
                 "id": "00000000-0000-0000-0000-000000000001",
@@ -1697,9 +1705,12 @@ mod tests {
                     "language_options": {"arabic_script": "Naskh"}
                 }
             }]
-        });
+        })
+    }
 
-        let v3_data = super::v3_to_v4_backward(v4_data);
+    #[test]
+    fn test_v3_to_v4_backward_extracts_settings_from_branch() {
+        let v3_data = super::v3_to_v4_backward(v4_fixture_with_settings());
 
         // Settings should be extracted to root
         assert_eq!(v3_data["formality"], "formal");
@@ -1811,18 +1822,15 @@ mod activity_migration_tests {
                 .get("activity_snapshot_id")
                 .is_none()
         );
+        let analysis = "/conversation_history/0/content/AgentMessage/content/analysis";
         assert!(
             stripped
-                .pointer(
-                    "/conversation_history/0/content/AgentMessage/content/analysis/goal_completion"
-                )
+                .pointer(&format!("{analysis}/goal_completion"))
                 .is_none()
         );
         assert!(
             stripped
-                .pointer(
-                    "/conversation_history/0/content/AgentMessage/content/analysis/mistake_scores"
-                )
+                .pointer(&format!("{analysis}/mistake_scores"))
                 .is_some()
         );
     }
@@ -2269,7 +2277,7 @@ mod language_deletion_tests {
 
     #[test]
     fn test_v9_is_registered_before_v10() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 5];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 6];
         assert_eq!(last.from, UserStateVersion::V8Persian);
         assert_eq!(last.to, UserStateVersion::V9SaveRevision);
         let data = json!({"x": 1});
@@ -2297,15 +2305,61 @@ mod language_deletion_tests {
     }
 
     #[test]
-    fn v13_is_registered_last_and_current() {
+    fn v14_is_registered_last_and_current() {
         let last = USER_STATE_MIGRATIONS.last().unwrap();
         assert_eq!(
             (last.from, last.to),
-            (UserStateVersion::V12Vietnamese, UserStateVersion::V13Thai)
+            (UserStateVersion::V13Thai, UserStateVersion::V14Portuguese)
         );
         assert_eq!(last.to, CURRENT_USER_STATE_VERSION);
         let data = serde_json::json!({"x": 1});
         assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn v13_is_registered_before_v14() {
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
+        assert_eq!(
+            (last.from, last.to),
+            (UserStateVersion::V12Vietnamese, UserStateVersion::V13Thai)
+        );
+        let data = serde_json::json!({"x": 1});
+        assert_eq!((last.forward)(data.clone()), data);
+    }
+
+    #[test]
+    fn v14_forward_preserves_existing_state_and_save_guards() {
+        let state = revised_state();
+        let data = serde_json::to_value(&state).unwrap();
+        assert_eq!(v13_to_v14_forward(data.clone()), data);
+        assert_eq!(
+            migrate_user_state_to_current(UserStateVersion::V13Thai, data).unwrap(),
+            state
+        );
+    }
+
+    #[test]
+    fn v14_backward_removes_portuguese_and_keeps_existing_data() {
+        let spanish = branch(SPANISH);
+        let spanish_id = spanish.id;
+        let mut state = state_with(
+            vec![spanish, branch(Dialect::PortugueseBrazilian)],
+            1,
+            Language::Portuguese,
+        );
+        fill_both_languages(
+            &mut state,
+            Language::Portuguese,
+            Dialect::PortugueseBrazilian,
+        );
+        let data = v13_to_v14_backward(serde_json::to_value(&state).unwrap());
+        let loaded: UserState = serde_json::from_value(data).unwrap();
+        assert_without(&loaded, &[Language::Portuguese]);
+        assert_eq!(loaded.active_branch_id, spanish_id);
+        assert_eq!(loaded.conversation_history.len(), 1);
+        assert_eq!(loaded.learning_items.len(), 1);
+        assert_eq!(loaded.learning_goals.len(), 1);
+        assert_eq!(loaded.language_plans.len(), 1);
     }
 
     #[test]
@@ -2356,7 +2410,7 @@ mod language_deletion_tests {
 
     #[test]
     fn v12_is_registered_before_v13() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 2];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 3];
         assert_eq!(
             (last.from, last.to),
             (
@@ -2405,7 +2459,7 @@ mod language_deletion_tests {
 
     #[test]
     fn v11_is_registered_before_v12() {
-        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 3];
+        let last = &USER_STATE_MIGRATIONS[USER_STATE_MIGRATIONS.len() - 4];
         assert_eq!(
             (last.from, last.to),
             (
@@ -2428,8 +2482,7 @@ mod language_deletion_tests {
         );
     }
 
-    #[test]
-    fn v11_backward_removes_both_languages_and_keeps_existing_data() {
+    fn zulu_xhosa_state() -> UserState {
         let mut state = state_with(
             vec![
                 branch(SPANISH),
@@ -2446,6 +2499,12 @@ mod language_deletion_tests {
         Arc::make_mut(&mut state.learning_goals).push(goal(Dialect::XhosaStandard));
         Arc::make_mut(&mut state.language_plans)
             .push(plan(Dialect::XhosaStandard, &[Dialect::XhosaStandard]));
+        state
+    }
+
+    #[test]
+    fn v11_backward_removes_both_languages_and_keeps_existing_data() {
+        let state = zulu_xhosa_state();
         let spanish_branch = state.branches[0].clone();
         let data = v10_to_v11_backward(serde_json::to_value(&state).unwrap());
         let loaded: UserState = serde_json::from_value(data).unwrap();

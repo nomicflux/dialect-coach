@@ -106,6 +106,8 @@ tts:
     thai_northern: { elevenlabs: null, azure: null }
     thai_isan: { elevenlabs: null, azure: null }
     thai_southern: { elevenlabs: null, azure: null }
+    portuguese_european: { elevenlabs: null, azure: null }
+    portuguese_brazilian: { elevenlabs: null, azure: null }
 
 rate_limits:
   response_calls: 100
