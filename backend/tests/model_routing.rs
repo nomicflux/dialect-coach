@@ -10,8 +10,12 @@ use axum::{
 };
 use base64::prelude::*;
 use dialect_coach_backend::agent_service::{
-    AgentService, activity, analysis::AnalysisRequestParams, keyword_extraction::KeywordExtractor,
-    ocr::OcrService, planning::PlanGenerator, provider::CompletionAgentFactory,
+    AgentService, activity,
+    analysis::AnalysisRequestParams,
+    keyword_extraction::KeywordExtractor,
+    ocr::OcrService,
+    planning::PlanGenerator,
+    provider::{CompletionAgent, CompletionAgentFactory},
     response::GenerateResponseParams,
 };
 use dialect_coach_backend::{
@@ -19,13 +23,14 @@ use dialect_coach_backend::{
     rag_config::RAGConfig,
 };
 use dialect_coach_shared::{
-    AgentResponse, AgentUsage, Dialect, Formality, GenerateActivityRequest, Mistake,
-    MistakeCategory, PlanRequest, PlanSource, TeachingMode, UserGender, UserState,
+    ActivityDefinition, AgentResponse, AgentUsage, Dialect, Formality, GenerateActivityRequest,
+    Mistake, MistakeCategory, PlanRequest, PlanSource, TeachingMode, UserGender, UserState,
     config::LlmConfig, dialect_features,
 };
 use prost::Message;
 use qdrant_client::qdrant::{
-    HealthCheckReply, QueryPoints, QueryResponse, ScoredPoint, query, vector_input,
+    HealthCheckReply, QueryPoints, QueryResponse, ScoredPoint, condition::ConditionOneOf,
+    r#match::MatchValue, query, vector_input,
 };
 use rig::completion::Message as RigMessage;
 use serde_json::{Value, json};
@@ -116,14 +121,13 @@ async fn query_corpus(State(state): State<Arc<Requests>>, bytes: Bytes) -> Respo
     })
 }
 
-async fn llm(State(state): State<Arc<Requests>>, Json(body): Json<Value>) -> Json<Value> {
-    let mut requests = state.llm.lock().unwrap();
+fn fixture_text(state: &Requests, requests: &[Value], body: &Value) -> String {
     let model = body["model"].as_str().unwrap();
-    let text = match model {
+    match model {
         "keywords" => r#"{"keywords":["zeta","alfa"]}"#.into(),
         "response" if requests.iter().all(|body| body["model"] != "response") => "malformed JSON".into(),
         "response" => json!({"response": REPLY}).to_string(),
-        "learning" if messages(&body).last().unwrap().1.starts_with("USER MESSAGE:") => {
+        "learning" if messages(body).last().unwrap().1.starts_with("USER MESSAGE:") => {
             r#"{"translated":[{"translated_word":"bicicleta","translated_to":"bicycle"}]}"#.into()
         }
         "learning" => r#"{"mistakes":[{"specific_mistake":"un bicicleta","correction":"una bicicleta","mistake_category":{"type":"grammar_error","context":"feminine noun"}}]}"#.into(),
@@ -135,8 +139,12 @@ async fn llm(State(state): State<Arc<Requests>>, Json(body): Json<Value>) -> Jso
         "planning" => serde_yaml::from_str::<Value>(PLAN).unwrap().to_string(),
         "vision" => TRANSCRIPT.into(),
         _ => panic!("Unexpected model {model}"),
-    };
-    let reply = if body.get("system").is_some() {
+    }
+}
+
+fn fixture_reply(body: &Value, text: String) -> Value {
+    let model = &body["model"];
+    if body.get("system").is_some() {
         json!({
             "id": "msg_test", "type": "message", "model": model, "role": "assistant",
             "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
@@ -148,7 +156,13 @@ async fn llm(State(state): State<Arc<Requests>>, Json(body): Json<Value>) -> Jso
             "message": {"role": "assistant", "content": text},
             "done": true, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5
         })
-    };
+    }
+}
+
+async fn llm(State(state): State<Arc<Requests>>, Json(body): Json<Value>) -> Json<Value> {
+    let mut requests = state.llm.lock().unwrap();
+    let text = fixture_text(&state, &requests, &body);
+    let reply = fixture_reply(&body, text);
     requests.push(body);
     Json(reply)
 }
@@ -210,7 +224,6 @@ async fn configured_retrieval_and_json_feature_routes() {
     let (mut service, embeddings, url) = local_service(&state).await;
     let (history, rag) = (corpus_history(), RAGConfig::default_config());
     let params = corpus_params(&history, &rag);
-    assert!(params.dialect.has_corpus);
     let (mistake, input) = (scored_mistake(&state), INPUT.to_string());
     let (reply, response_usage, _) = service.generate_response(&params).await;
     assert_local_reply(reply.unwrap(), &response_usage);
@@ -222,6 +235,34 @@ async fn configured_retrieval_and_json_feature_routes() {
     assert_eq!(hosted_reply.response, REPLY);
     assert_analysis_scores(&service, &input, &mistake).await;
     assert_hosted_matches_local(&local, &state.llm.lock().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corpus_is_searched_for_a_dialect_outside_the_old_corpus_list() {
+    let state = Arc::new(Requests::default());
+    let (service, _, _) = local_service(&state).await;
+    let (history, rag) = (corpus_history(), RAGConfig::default_config());
+    let mut params = corpus_params(&history, &rag);
+    params.dialect = dialect_features(Dialect::VietnameseNorthern);
+    service.generate_response(&params).await.0.unwrap();
+    let requests = state.qdrant.lock().unwrap();
+    assert!(!requests.is_empty());
+    for request in requests.iter() {
+        assert_eq!(requested_dialect(request), Dialect::VietnameseNorthern.id());
+    }
+}
+
+/// The dialect a corpus query filters on: the first `must` condition's keyword.
+fn requested_dialect(request: &QueryPoints) -> String {
+    let condition = &request.filter.as_ref().unwrap().must[0];
+    let Some(ConditionOneOf::Field(field)) = &condition.condition_one_of else {
+        panic!("Expected a field condition");
+    };
+    let Some(MatchValue::Keyword(dialect)) = field.r#match.as_ref().unwrap().match_value.clone()
+    else {
+        panic!("Expected a keyword match");
+    };
+    dialect
 }
 
 async fn health() -> Response {
@@ -249,7 +290,7 @@ async fn local_service(state: &Arc<Requests>) -> (AgentService, Arc<RecordingEmb
     let qdrant = Arc::new(QdrantService::new(&qdrant_url, "").await.unwrap());
     let embeddings = Arc::new(RecordingEmbedder::default());
     let local = config(&url, "ollama");
-    let service = AgentService::from_config(&local, qdrant, embeddings.clone()).unwrap();
+    let service = AgentService::from_config(&local, Some(qdrant), embeddings.clone()).unwrap();
     (service, embeddings, url)
 }
 
@@ -476,27 +517,19 @@ fn scan_images() -> Vec<Vec<u8>> {
     images
 }
 
-#[tokio::test]
-async fn local_activity_and_scanned_plan_use_their_configured_channels() {
-    let state = Arc::new(Requests::default());
-    let url = llm_fixture(state.clone()).await;
-    let local = config(&url, "ollama");
-    let planning_channel = local.resolve_channel("planning").unwrap();
-    let planning = CompletionAgentFactory::build(&planning_channel, None).unwrap();
-    let ocr =
-        CompletionAgentFactory::build_ocr(&local.resolve_channel("ocr").unwrap(), None).unwrap();
-
+fn activity_request() -> GenerateActivityRequest {
     let user = UserState::new(uuid::Uuid::new_v4());
     let mut context = user.build_action_context(vec![]);
     context.dialect = DIALECT;
-    let request = GenerateActivityRequest {
+    GenerateActivityRequest {
         user_id: user.user_id,
         branch_id: user.active_branch_id,
         description: Some("Find the station".into()),
         context,
-    };
-    let (activity, _) = activity::generate(planning.as_ref(), &request).await;
-    let activity = activity.unwrap();
+    }
+}
+
+fn assert_activity_fields(activity: &ActivityDefinition) {
     assert_eq!(activity.title, "Find the station");
     assert_eq!(activity.shared_context, "You are downtown");
     assert_eq!(activity.learner_brief, "Pregunta por la estación");
@@ -512,6 +545,15 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
             ("Confirma la dirección", DIALECT)
         ]
     );
+}
+
+async fn assert_local_activity(
+    state: &Requests,
+    planning: &dyn CompletionAgent,
+    request: &GenerateActivityRequest,
+) {
+    let (activity, _) = activity::generate(planning, request).await;
+    assert_activity_fields(&activity.unwrap());
     let activity_request = state.llm.lock().unwrap().pop().unwrap();
     assert_eq!(activity_request["model"], "planning");
     assert_eq!(activity_request["options"]["temperature"], 0.7);
@@ -519,14 +561,20 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
         activity_request["format"]["properties"]["goals"]["items"]["type"],
         "string"
     );
+}
 
+async fn assert_unsupported_temperature(
+    state: &Requests,
+    url: &str,
+    request: &GenerateActivityRequest,
+) {
     let reasoning = config(&format!("{url}/v1"), "openai");
     let unsupported = CompletionAgentFactory::build(
         &reasoning.resolve_channel("planning").unwrap(),
         Some("fixture"),
     )
     .unwrap();
-    let (error, usage) = activity::generate(unsupported.as_ref(), &request).await;
+    let (error, usage) = activity::generate(unsupported.as_ref(), request).await;
     assert!(
         error
             .unwrap_err()
@@ -535,10 +583,18 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
     );
     assert!(usage.is_empty());
     assert!(state.llm.lock().unwrap().is_empty());
+}
 
-    let generator = PlanGenerator::new(planning, ocr);
+fn plain_source() -> PlanSource {
+    PlanSource::File {
+        content_type: "text/plain".into(),
+        base64: BASE64_STANDARD.encode("Plain-text import"),
+    }
+}
+
+async fn assert_generated_plans(generator: &PlanGenerator) {
     let scanned = planning_handler::generate_plan(
-        &generator,
+        generator,
         PlanRequest {
             dialect: DIALECT,
             source: scanned_source(),
@@ -549,24 +605,18 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
     assert_eq!(scanned.title, "Scan plan");
     assert_eq!(scanned.steps[0].title, "Vocabulary");
     let plain = planning_handler::generate_plan(
-        &generator,
+        generator,
         PlanRequest {
             dialect: DIALECT,
-            source: PlanSource::File {
-                content_type: "text/plain".into(),
-                base64: BASE64_STANDARD.encode("Plain-text import"),
-            },
+            source: plain_source(),
         },
     )
     .await
     .unwrap();
     assert_eq!(plain.title, scanned.title);
+}
 
-    let requests = state.llm.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    let [ocr, scanned, plain] = requests.as_slice() else {
-        unreachable!()
-    };
+fn assert_ocr_request(ocr: &Value) {
     assert_eq!(ocr["model"], "vision");
     assert_eq!(ocr["options"]["num_predict"], 4096);
     assert_eq!(
@@ -585,6 +635,14 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
     assert_eq!(pages, scan_images());
     assert_eq!(image::load_from_memory(&pages[0]).unwrap().height(), 72);
     assert_eq!(image::load_from_memory(&pages[1]).unwrap().height(), 84);
+}
+
+fn assert_plan_requests(requests: &[Value]) {
+    assert_eq!(requests.len(), 3);
+    let [ocr, scanned, plain] = requests else {
+        unreachable!()
+    };
+    assert_ocr_request(ocr);
     assert_eq!(scanned["model"], "planning");
     assert_eq!(
         scanned["format"]["properties"]["dialect"]["const"],
@@ -599,6 +657,25 @@ async fn local_activity_and_scanned_plan_use_their_configured_channels() {
             .1
             .contains("Plain-text import")
     );
+}
+
+#[tokio::test]
+async fn local_activity_and_scanned_plan_use_their_configured_channels() {
+    let state = Arc::new(Requests::default());
+    let url = llm_fixture(state.clone()).await;
+    let local = config(&url, "ollama");
+    let planning_channel = local.resolve_channel("planning").unwrap();
+    let planning = CompletionAgentFactory::build(&planning_channel, None).unwrap();
+    let ocr =
+        CompletionAgentFactory::build_ocr(&local.resolve_channel("ocr").unwrap(), None).unwrap();
+
+    let request = activity_request();
+    assert_local_activity(&state, planning.as_ref(), &request).await;
+    assert_unsupported_temperature(&state, &url, &request).await;
+
+    let generator = PlanGenerator::new(planning, ocr);
+    assert_generated_plans(&generator).await;
+    assert_plan_requests(&state.llm.lock().unwrap());
 }
 
 #[tokio::test]
@@ -676,13 +753,10 @@ async fn assert_times_out_at(
     assert!(timed_out, "{diagnostic}");
 }
 
-#[tokio::test]
-#[ignore = "requires downloaded Qwen text and vision models on an Ollama server"]
-async fn live_ollama_keywords_and_ocr() {
-    let url = std::env::var("OLLAMA_TEST_URL").unwrap();
+fn live_ollama_config(url: &str) -> LlmConfig {
     let vision_model =
         std::env::var("OLLAMA_TEST_VISION_MODEL").unwrap_or_else(|_| "qwen3.5:0.8b".into());
-    let models: LlmConfig = serde_yaml::from_str(&format!(
+    serde_yaml::from_str(&format!(
         "
 default_provider: local
 providers:
@@ -691,7 +765,14 @@ channels:
   ocr: {{ model: '{vision_model}' }}
 "
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires downloaded Qwen text and vision models on an Ollama server"]
+async fn live_ollama_keywords_and_ocr() {
+    let url = std::env::var("OLLAMA_TEST_URL").unwrap();
+    let models = live_ollama_config(&url);
     let keyword_agent =
         CompletionAgentFactory::build(&models.resolve_channel("keywords").unwrap(), None).unwrap();
     let keywords = KeywordExtractor::new(keyword_agent)

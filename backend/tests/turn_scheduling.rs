@@ -24,7 +24,8 @@ use dialect_coach_shared::{
 };
 use prost::Message;
 use qdrant_client::qdrant::{
-    HealthCheckReply, QueryPoints, QueryResponse, ScoredPoint, query, vector_input,
+    HealthCheckReply, QueryPoints, QueryResponse, ScoredPoint, condition::ConditionOneOf,
+    r#match::MatchValue, query, vector_input,
 };
 use rig::completion::Message as RigMessage;
 use serde_json::{Value, json};
@@ -361,7 +362,7 @@ async fn query_corpus(State(lab): State<Arc<Lab>>, bytes: Bytes) -> Response {
     if lab.fails(&name) {
         return grpc_failure();
     }
-    query_response(&name)
+    query_response(&name, requested_dialect(&request))
 }
 
 /// Waits on the query's own gate and its group gate, counting active keyword queries.
@@ -381,10 +382,28 @@ async fn hold_query(lab: &Lab, name: &str) {
     }
 }
 
-fn query_response(name: &str) -> Response {
+/// The dialect the request filters on, as the real service's `must` conditions put it first.
+fn requested_dialect(request: &QueryPoints) -> String {
+    let condition = &request.filter.as_ref().unwrap().must[0];
+    let Some(ConditionOneOf::Field(field)) = &condition.condition_one_of else {
+        panic!("Expected a field condition");
+    };
+    let Some(MatchValue::Keyword(dialect)) = field.r#match.as_ref().unwrap().match_value.clone()
+    else {
+        panic!("Expected a keyword match");
+    };
+    dialect
+}
+
+fn query_response(name: &str, dialect: String) -> Response {
     let unique = name.replace("query:", "").replace(":limit", "-");
+    let result = if dialect == CORPUS_DIALECT.id() {
+        vec![point(unique), point("shared example".into())]
+    } else {
+        vec![]
+    };
     grpc(QueryResponse {
-        result: vec![point(unique), point("shared example".into())],
+        result,
         ..Default::default()
     })
 }
@@ -422,7 +441,7 @@ async fn service(lab: &Arc<Lab>) -> AgentService {
         planning_agent: agent("planning"),
         ocr_agent: agent("ocr"),
         pronunciation_agent: agent("pronunciation"),
-        qdrant: Arc::new(QdrantService::new(&qdrant_url, "").await.unwrap()),
+        qdrant: Some(Arc::new(QdrantService::new(&qdrant_url, "").await.unwrap())),
         embeddings: Arc::new(FakeEmbedder(lab.clone())),
         keyword_extractor: Arc::new(KeywordExtractor::new(agent("keywords"))),
     }
@@ -854,6 +873,19 @@ async fn empty_or_failed_extraction_skips_keyword_work() {
         assert!(lab.requests("embed:keywords").is_empty());
         assert_eq!(lab.requests("query").len(), 4);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disabled_qdrant_answers_without_retrieval() {
+    let lab = Lab::new();
+    let service = AgentService {
+        qdrant: None,
+        ..service(&lab).await
+    };
+    let turn = Turn::new(TeachingMode::Corrective);
+    assert!(run(&service, &turn, false).await.0.is_ok());
+    assert!(lab.requests("query").is_empty());
+    assert!(lab.requests("embed:keywords").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

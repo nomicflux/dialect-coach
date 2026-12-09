@@ -27,8 +27,8 @@ pub(crate) fn speaker_desc(dialect: &Dialect, formality: &Formality, gender: &Ge
     formality_description(&base, formality)
 }
 
-pub(crate) fn mimic_instruction(has_corpus: bool) -> &'static str {
-    if has_corpus {
+pub(crate) fn mimic_instruction(has_examples: bool) -> &'static str {
+    if has_examples {
         "1. MIMIC THE PATTERNS: Study the dialect examples in the conversation history below and copy their vocabulary, grammar, style, and characteristic dialect constructions"
     } else {
         "1. MIMIC THE DIALECT: Use the vocabulary, grammar, style, and characteristic constructions for your dialect."
@@ -62,6 +62,12 @@ pub(crate) fn extract_gender_from_dialect(dialect_with_features: &DialectWithFea
 mod tests {
     use super::*;
     use dialect_coach_shared::dialect_features;
+
+    #[test]
+    fn test_mimic_instruction_depends_on_examples() {
+        assert!(mimic_instruction(true).contains("MIMIC THE PATTERNS"));
+        assert!(mimic_instruction(false).contains("MIMIC THE DIALECT"));
+    }
 
     #[test]
     fn test_speaker_desc_male_presenting_formal() {

@@ -414,20 +414,6 @@ impl Dialect {
         dialect_entries(language).iter().map(|e| e.0).collect()
     }
 
-    /// Get all dialects for a specific language, optionally filtered by feature availability
-    pub fn for_language(language: Language, with_tts: bool, with_corpus: bool) -> Vec<Dialect> {
-        Self::all_dialects_for_language(language)
-            .into_iter()
-            .filter(|dialect| {
-                let features = dialect_features(*dialect);
-                let matches_tts =
-                    !with_tts || features.tts_voices.values().any(|voice| voice.is_some());
-                let matches_corpus = !with_corpus || features.has_corpus;
-                matches_tts && matches_corpus
-            })
-            .collect()
-    }
-
     /// Get all supported dialects
     pub fn all() -> Vec<Dialect> {
         all_dialect_entries().map(|e| e.0).collect()
@@ -472,7 +458,6 @@ pub struct Feedback {
 pub struct DialectWithFeatures {
     pub dialect: Dialect,
     pub tts_voices: HashMap<TTSProviderType, Option<TTSVoice>>,
-    pub has_corpus: bool,
     pub is_experimental: bool,
     pub feedback: Feedback,
 }
@@ -514,67 +499,91 @@ fn build_voice_map(
     voices
 }
 
+type VoiceIds = (
+    Option<(&'static str, Gender)>,
+    Option<(&'static str, Gender)>,
+);
+
 fn get_tts_voices(dialect: Dialect) -> HashMap<TTSProviderType, Option<TTSVoice>> {
+    let (elevenlabs, azure) = spanish_voice_ids(dialect)
+        .or_else(|| arabic_voice_ids(dialect))
+        .or_else(|| french_japanese_voice_ids(dialect))
+        .or_else(|| english_voice_ids(dialect))
+        .unwrap_or((None, None));
+    build_voice_map(elevenlabs, azure)
+}
+
+fn spanish_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
     use Gender::FemalePresenting as F;
     use Gender::MalePresenting as M;
 
     match dialect {
-        Dialect::SpanishMexican => build_voice_map(Some(("hHjbwzYZW17oh0p05AKv", F)), None),
-        Dialect::SpanishArgentinian => build_voice_map(
+        Dialect::SpanishMexican => Some((Some(("hHjbwzYZW17oh0p05AKv", F)), None)),
+        Dialect::SpanishArgentinian => Some((
             Some(("XmoCtjPCefjeLDu0eMSl", M)),
             Some(("es-AR-ElenaNeural", F)),
-        ),
-        Dialect::SpanishCuban => build_voice_map(
+        )),
+        Dialect::SpanishCuban => Some((
             Some(("1hB7zCGWj11SeMuBseeI", M)),
             Some(("es-CU-BelkysNeural", F)),
-        ),
-        Dialect::SpanishColombian => build_voice_map(
+        )),
+        Dialect::SpanishColombian => Some((
             Some(("86V9x9hrQds83qf7zaGn", F)),
             Some(("es-CO-SalomeNeural", F)),
-        ),
-        Dialect::ArabicEgyptian => build_voice_map(
-            Some(("LXrTqFIgiubkrMkwvOUr", M)),
-            Some(("ar-EG-SalmaNeural", F)),
-        ),
-        Dialect::ArabicLevantine => build_voice_map(
-            Some(("4wf10lgibMnboGJGCLrP", F)),
-            Some(("ar-LB-LaylaNeural", F)),
-        ),
-        Dialect::ArabicGulf => build_voice_map(None, Some(("ar-SA-ZariyahNeural", F))),
-        Dialect::ArabicMSA => build_voice_map(None, None),
-        Dialect::FrenchQuebecois => build_voice_map(
-            Some(("j9RedbMRSNQ74PyikQwD", F)),
-            Some(("fr-CA-SylvieNeural", F)),
-        ),
-        Dialect::FrenchAfrican => build_voice_map(Some(("FgHDn7bpgpKqz7QttoyC", M)), None),
-        Dialect::SpanishAndalusian => build_voice_map(None, None),
-        Dialect::EnglishGeneralAmerican => build_voice_map(None, None),
-        Dialect::EnglishRP => build_voice_map(None, None),
-        Dialect::EnglishAustralian => build_voice_map(None, None),
-        Dialect::EnglishIrish => build_voice_map(None, None),
-        Dialect::EnglishScottish => build_voice_map(None, None),
-        Dialect::EnglishSouthAfrican => build_voice_map(None, None),
-        Dialect::JapaneseTokyo => build_voice_map(Some(("Mv8AjrYZCBkdsmDHNwcB", M)), None),
-        Dialect::JapaneseKansai => build_voice_map(Some(("nHEVPT3LS1V37bXZNr82", M)), None),
-        Dialect::JapaneseTohoku => build_voice_map(None, None),
-        Dialect::JapaneseKyushu => build_voice_map(None, None),
-        Dialect::JapaneseHokkaido => build_voice_map(None, None),
-        _ => build_voice_map(None, None),
+        )),
+        Dialect::SpanishAndalusian => Some((None, None)),
+        _ => None,
     }
 }
 
-fn has_corpus(dialect: Dialect) -> bool {
-    matches!(
-        dialect,
-        Dialect::SpanishArgentinian
-            | Dialect::SpanishCuban
-            | Dialect::SpanishColombian
-            | Dialect::ArabicEgyptian
-            | Dialect::ArabicLevantine
-            | Dialect::ArabicGulf
-            | Dialect::FrenchQuebecois
-            | Dialect::FrenchAfrican
-    )
+fn arabic_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
+    use Gender::FemalePresenting as F;
+    use Gender::MalePresenting as M;
+
+    match dialect {
+        Dialect::ArabicEgyptian => Some((
+            Some(("LXrTqFIgiubkrMkwvOUr", M)),
+            Some(("ar-EG-SalmaNeural", F)),
+        )),
+        Dialect::ArabicLevantine => Some((
+            Some(("4wf10lgibMnboGJGCLrP", F)),
+            Some(("ar-LB-LaylaNeural", F)),
+        )),
+        Dialect::ArabicGulf => Some((None, Some(("ar-SA-ZariyahNeural", F)))),
+        Dialect::ArabicMSA => Some((None, None)),
+        _ => None,
+    }
+}
+
+fn french_japanese_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
+    use Gender::FemalePresenting as F;
+    use Gender::MalePresenting as M;
+
+    match dialect {
+        Dialect::FrenchQuebecois => Some((
+            Some(("j9RedbMRSNQ74PyikQwD", F)),
+            Some(("fr-CA-SylvieNeural", F)),
+        )),
+        Dialect::FrenchAfrican => Some((Some(("FgHDn7bpgpKqz7QttoyC", M)), None)),
+        Dialect::JapaneseTokyo => Some((Some(("Mv8AjrYZCBkdsmDHNwcB", M)), None)),
+        Dialect::JapaneseKansai => Some((Some(("nHEVPT3LS1V37bXZNr82", M)), None)),
+        Dialect::JapaneseTohoku => Some((None, None)),
+        Dialect::JapaneseKyushu => Some((None, None)),
+        Dialect::JapaneseHokkaido => Some((None, None)),
+        _ => None,
+    }
+}
+
+fn english_voice_ids(dialect: Dialect) -> Option<VoiceIds> {
+    match dialect {
+        Dialect::EnglishGeneralAmerican => Some((None, None)),
+        Dialect::EnglishRP => Some((None, None)),
+        Dialect::EnglishAustralian => Some((None, None)),
+        Dialect::EnglishIrish => Some((None, None)),
+        Dialect::EnglishScottish => Some((None, None)),
+        Dialect::EnglishSouthAfrican => Some((None, None)),
+        _ => None,
+    }
 }
 
 fn get_is_experimental(dialect: Dialect) -> bool {
@@ -589,7 +598,6 @@ pub fn dialect_features(dialect: Dialect) -> DialectWithFeatures {
     DialectWithFeatures {
         dialect,
         tts_voices: get_tts_voices(dialect),
-        has_corpus: has_corpus(dialect),
         is_experimental: get_is_experimental(dialect),
         feedback: Feedback::default(),
     }
@@ -726,39 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn test_dialects_for_language() {
-        let spanish_dialects = Dialect::for_language(Language::Spanish, true, true);
-        assert_eq!(spanish_dialects.len(), 3);
-        assert!(spanish_dialects.contains(&Dialect::SpanishCuban));
-        assert!(spanish_dialects.contains(&Dialect::SpanishArgentinian));
-        assert!(spanish_dialects.contains(&Dialect::SpanishColombian));
-    }
-
-    #[test]
-    fn test_dialects_for_language_no_filters() {
-        let spanish_dialects = Dialect::for_language(Language::Spanish, false, false);
-        assert_eq!(spanish_dialects.len(), 7);
-    }
-
-    #[test]
-    fn test_dialects_for_language_with_tts_only() {
-        let spanish_dialects = Dialect::for_language(Language::Spanish, true, false);
-        assert!(spanish_dialects.len() >= 3);
-        assert!(spanish_dialects.contains(&Dialect::SpanishCuban));
-        assert!(spanish_dialects.contains(&Dialect::SpanishArgentinian));
-        assert!(spanish_dialects.contains(&Dialect::SpanishColombian));
-    }
-
-    #[test]
-    fn test_dialects_for_language_with_corpus_only() {
-        let spanish_dialects = Dialect::for_language(Language::Spanish, false, true);
-        assert!(spanish_dialects.len() >= 3);
-        assert!(spanish_dialects.contains(&Dialect::SpanishCuban));
-        assert!(spanish_dialects.contains(&Dialect::SpanishArgentinian));
-        assert!(spanish_dialects.contains(&Dialect::SpanishColombian));
-    }
-
-    #[test]
     fn test_feedback_default() {
         let feedback = Feedback::default();
         assert_eq!(feedback.score, None);
@@ -768,7 +743,6 @@ mod tests {
     fn test_dialect_with_features_from_dialect() {
         let features: DialectWithFeatures = Dialect::SpanishArgentinian.into();
         assert_eq!(features.dialect, Dialect::SpanishArgentinian);
-        assert!(features.has_corpus);
         assert_eq!(features.feedback.score, None);
     }
 
@@ -776,7 +750,6 @@ mod tests {
     fn test_dialect_features_active_dialect() {
         let features = dialect_features(Dialect::SpanishCuban);
         assert_eq!(features.dialect, Dialect::SpanishCuban);
-        assert!(features.has_corpus);
         assert!(
             features
                 .tts_voices
@@ -803,7 +776,6 @@ mod tests {
     fn test_dialect_features_inactive_dialect() {
         let features = dialect_features(Dialect::SpanishCastilian);
         assert_eq!(features.dialect, Dialect::SpanishCastilian);
-        assert!(!features.has_corpus);
         assert!(
             features
                 .tts_voices
@@ -830,7 +802,6 @@ mod tests {
     fn test_dialect_features_french_african_no_azure() {
         let features = dialect_features(Dialect::FrenchAfrican);
         assert_eq!(features.dialect, Dialect::FrenchAfrican);
-        assert!(features.has_corpus);
         assert!(
             features
                 .tts_voices
@@ -1058,12 +1029,11 @@ mod tests {
     }
 
     #[test]
-    fn test_new_dialects_are_experimental_without_tts_or_corpus() {
+    fn test_new_dialects_are_experimental_without_tts() {
         for dialect in NEW_DIALECTS {
             let features = dialect_features(dialect);
             assert!(features.is_experimental);
             assert!(!features.has_tts());
-            assert!(!features.has_corpus);
         }
     }
 }

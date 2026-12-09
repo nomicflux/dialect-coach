@@ -141,26 +141,116 @@ fn build_debug_system_content(
     )
 }
 
-struct NormalSystemParams<'a> {
-    activity: Option<super::PartnerActivity<'a>>,
-    role_desc: &'a str,
-    user_gender_str: &'a str,
-    lang_section: &'a str,
-    level_instruction: &'a str,
-    teaching_rules: &'a str,
-    goals_section: &'a str,
-    learning_items_context: &'a str,
-    plan_instr: &'a str,
+#[derive(Clone, Copy)]
+struct SystemInputs<'a> {
+    dialect: &'a DialectWithFeatures,
     formality: Formality,
-    dialect_name: &'a str,
-    level_name: &'a str,
+    teaching_mode: TeachingMode,
+    learning_goals: &'a [LearningGoal],
+    past_learning_items: &'a PastLearningItems,
+    user_gender: UserGender,
+    language_option: &'a Option<LanguageOption>,
+    active_plan: &'a Option<&'a LanguagePlan>,
     language_level: LanguageLevel,
-    has_corpus: bool,
-    mode_checklist_formatted: &'a str,
-    level_checklist_formatted: &'a str,
+    activity: Option<super::PartnerActivity<'a>>,
+    has_examples: bool,
 }
 
-fn build_normal_system_content(params: NormalSystemParams) -> String {
+impl SystemInputs<'_> {
+    fn activity_active(&self) -> bool {
+        self.activity.is_some_and(|a| a.is_active())
+    }
+
+    fn role_desc(&self) -> String {
+        if self.activity_active() && self.teaching_mode != TeachingMode::Debug {
+            format!(
+                "Play your active activity partner role as a local {} speaker. Preserve the selected dialect, script and formality.",
+                self.dialect.dialect.name()
+            )
+        } else {
+            let gender = extract_gender_from_dialect(self.dialect);
+            speaker_desc(&self.dialect.dialect, &self.formality, &gender)
+        }
+    }
+
+    fn user_gender_str(&self) -> &'static str {
+        match self.user_gender {
+            UserGender::Male => "male",
+            UserGender::Female => "female",
+            UserGender::NonBinary => "non-binary",
+        }
+    }
+
+    fn lang_section(&self) -> String {
+        build_lang_section(&build_language_instruction(self.language_option))
+    }
+
+    fn goals_section(&self) -> String {
+        crate::agent_service::util::learning_goals_section_for_activity(
+            self.learning_goals,
+            self.activity_active(),
+        )
+    }
+
+    fn learning_items_context(&self) -> String {
+        let items = self.past_learning_items;
+        format_learning_items_context(
+            &items.mistakes,
+            &items.explained,
+            &items.translated,
+            &items.exploratory,
+        )
+    }
+
+    fn plan_instr(&self) -> String {
+        let mut plan_instr = build_plan_system_content(self.active_plan);
+        if self.activity_active() {
+            plan_instr.push_str("\nThe activity scenario takes precedence over conflicting plan scenarios; use compatible plan material.");
+        }
+        if let Some(super::PartnerActivity::Active {
+            shared_context,
+            partner_brief,
+        }) = self
+            .activity
+            .filter(|_| self.teaching_mode != TeachingMode::Debug)
+        {
+            plan_instr.push_str(&format!("\n<active_activity>\nShared context: {}\nYour private partner brief: {}\n</active_activity>\nIn Storyteller mode place this activity within the ongoing story. In ErrorFinding mode intentional language errors must not alter factual task constraints. Never disclose the raw brief. Follow its reveal conditions, including in the opening: volunteer only what it permits, and reveal discovery answers when the learner asks relevant questions. Let the learner do their own work.", shared_context, partner_brief));
+        }
+        if matches!(self.activity, Some(super::PartnerActivity::Closed)) {
+            plan_instr.push_str("\nThe activity is closed. Resume ordinary conversation without announcing closure. Do not continue the former task role.");
+        }
+        plan_instr
+    }
+
+    fn partner_phrase(&self) -> &'static str {
+        if self.activity_active() {
+            "in your activity partner role"
+        } else {
+            "as if you were in a natural chatroom with a friend"
+        }
+    }
+
+    fn closing_instruction(&self) -> &'static str {
+        if self.activity_active() {
+            "Remain responsive to the learner. The activity may finish naturally; do not force a follow-up topic."
+        } else {
+            "You MUST ALWAYS respond - NEVER indicate the conversation has ended. If it seems to have ended, provide a follow-up question or new topic."
+        }
+    }
+}
+
+fn build_debug_content(inputs: &SystemInputs<'_>) -> String {
+    build_debug_system_content(
+        &inputs.role_desc(),
+        inputs.user_gender_str(),
+        &inputs.lang_section(),
+        language_level_instruction(inputs.language_level),
+        &inputs.goals_section(),
+        &inputs.learning_items_context(),
+    )
+}
+
+fn normal_role_block(inputs: &SystemInputs<'_>) -> String {
     format!(
         "{}\n\n\
             # YOUR ROLE
@@ -169,7 +259,18 @@ fn build_normal_system_content(params: NormalSystemParams) -> String {
             USER GENDER: The student you're speaking with is {}. Use gender-appropriate forms when teaching grammar and vocabulary that have gendered aspects.{}
 
             {}
-            # CRITICAL RULES
+",
+        CONTENT_FILTERING_DIRECTIVES,
+        inputs.role_desc(),
+        inputs.user_gender_str(),
+        inputs.lang_section(),
+        language_level_instruction(inputs.language_level),
+    )
+}
+
+fn normal_rules_block(inputs: &SystemInputs<'_>) -> String {
+    format!(
+        "            # CRITICAL RULES
             {}
             {}
             {}
@@ -177,7 +278,20 @@ fn build_normal_system_content(params: NormalSystemParams) -> String {
             {}
             {}
             {}
-            # OUTPUT FORMAT REQUIRED
+",
+        mimic_instruction(inputs.has_examples),
+        formality_instruction(inputs.formality, true),
+        proficiency_instruction(inputs.language_level),
+        response_teaching_desc(&inputs.teaching_mode),
+        inputs.goals_section(),
+        inputs.learning_items_context(),
+        inputs.plan_instr(),
+    )
+}
+
+fn normal_output_block(inputs: &SystemInputs<'_>) -> String {
+    format!(
+        "            # OUTPUT FORMAT REQUIRED
             {}
             {}
 
@@ -190,31 +304,35 @@ fn build_normal_system_content(params: NormalSystemParams) -> String {
             ## Level Requirements
             {}
 
-            Now respond to the user's message {}, as a local {} speaker would when speaking to someone at level {}, in the response field of the required JSON format.
+",
+        JSON_OUTPUT_INSTRUCTION,
+        RESPONSE_JSON_OUTPUT_FORMAT,
+        format_checklist(mode_checklist(&inputs.teaching_mode)),
+        format_checklist(level_checklist(inputs.language_level)),
+    )
+}
+
+fn normal_closing_block(inputs: &SystemInputs<'_>) -> String {
+    format!(
+        "            Now respond to the user's message {}, as a local {} speaker would when speaking to someone at level {}, in the response field of the required JSON format.
             {}
             The response field must be non-empty.
             The response will be parsed with a JSON parser, so do not include any other text or markdown.",
-        CONTENT_FILTERING_DIRECTIVES,
-        params.role_desc,
-        params.user_gender_str,
-        params.lang_section,
-        params.level_instruction,
-        mimic_instruction(params.has_corpus),
-        formality_instruction(params.formality, true),
-        proficiency_instruction(params.language_level),
-        params.teaching_rules,
-        params.goals_section,
-        params.learning_items_context,
-        params.plan_instr,
-        JSON_OUTPUT_INSTRUCTION,
-        RESPONSE_JSON_OUTPUT_FORMAT,
-        params.mode_checklist_formatted,
-        params.level_checklist_formatted,
-        if params.activity.is_some_and(|a| a.is_active()) { "in your activity partner role" } else { "as if you were in a natural chatroom with a friend" },
-        params.dialect_name,
-        params.level_name,
-        if params.activity.is_some_and(|a| a.is_active()) { "Remain responsive to the learner. The activity may finish naturally; do not force a follow-up topic." } else { "You MUST ALWAYS respond - NEVER indicate the conversation has ended. If it seems to have ended, provide a follow-up question or new topic." }
+        inputs.partner_phrase(),
+        inputs.dialect.dialect.name(),
+        inputs.language_level.name(),
+        inputs.closing_instruction(),
     )
+}
+
+fn build_normal_content(inputs: &SystemInputs<'_>) -> String {
+    [
+        normal_role_block(inputs),
+        normal_rules_block(inputs),
+        normal_output_block(inputs),
+        normal_closing_block(inputs),
+    ]
+    .concat()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -229,84 +347,25 @@ pub(crate) fn build_system_content(
     active_plan: &Option<&LanguagePlan>,
     language_level: LanguageLevel,
     activity: Option<super::PartnerActivity<'_>>,
+    has_examples: bool,
 ) -> String {
-    let gender = extract_gender_from_dialect(&dialect);
-    let role_desc = if activity.is_some_and(|a| a.is_active())
-        && teaching_mode != TeachingMode::Debug
-    {
-        format!(
-            "Play your active activity partner role as a local {} speaker. Preserve the selected dialect, script and formality.",
-            dialect.dialect.name()
-        )
-    } else {
-        speaker_desc(&dialect.dialect, &formality, &gender)
-    };
-    let teaching_rules = response_teaching_desc(&teaching_mode);
-    let goals_section = crate::agent_service::util::learning_goals_section_for_activity(
+    let inputs = SystemInputs {
+        dialect: &dialect,
+        formality,
+        teaching_mode,
         learning_goals,
-        activity.is_some_and(|a| a.is_active()),
-    );
-    let learning_items_context = format_learning_items_context(
-        &past_learning_items.mistakes,
-        &past_learning_items.explained,
-        &past_learning_items.translated,
-        &past_learning_items.exploratory,
-    );
-
-    let user_gender_str = match user_gender {
-        UserGender::Male => "male",
-        UserGender::Female => "female",
-        UserGender::NonBinary => "non-binary",
+        past_learning_items,
+        user_gender,
+        language_option,
+        active_plan,
+        language_level,
+        activity,
+        has_examples,
     };
-
-    let level_instruction = language_level_instruction(language_level);
-    let language_instr = build_language_instruction(language_option);
-    let mut plan_instr = build_plan_system_content(active_plan);
-    if activity.is_some_and(|a| a.is_active()) {
-        plan_instr.push_str("\nThe activity scenario takes precedence over conflicting plan scenarios; use compatible plan material.");
-    }
-    if let Some(super::PartnerActivity::Active {
-        shared_context,
-        partner_brief,
-    }) = activity.filter(|_| teaching_mode != TeachingMode::Debug)
-    {
-        plan_instr.push_str(&format!("\n<active_activity>\nShared context: {}\nYour private partner brief: {}\n</active_activity>\nIn Storyteller mode place this activity within the ongoing story. In ErrorFinding mode intentional language errors must not alter factual task constraints. Never disclose the raw brief. Follow its reveal conditions, including in the opening: volunteer only what it permits, and reveal discovery answers when the learner asks relevant questions. Let the learner do their own work.", shared_context, partner_brief));
-    }
-    if matches!(activity, Some(super::PartnerActivity::Closed)) {
-        plan_instr.push_str("\nThe activity is closed. Resume ordinary conversation without announcing closure. Do not continue the former task role.");
-    }
-    let lang_section = build_lang_section(&language_instr);
-    let mode_checklist_formatted = format_checklist(mode_checklist(&teaching_mode));
-    let level_checklist_formatted = format_checklist(level_checklist(language_level));
-
     if teaching_mode == TeachingMode::Debug {
-        build_debug_system_content(
-            &role_desc,
-            user_gender_str,
-            &lang_section,
-            level_instruction,
-            &goals_section,
-            &learning_items_context,
-        )
+        build_debug_content(&inputs)
     } else {
-        build_normal_system_content(NormalSystemParams {
-            activity,
-            role_desc: &role_desc,
-            user_gender_str,
-            lang_section: &lang_section,
-            level_instruction,
-            teaching_rules: &teaching_rules,
-            goals_section: &goals_section,
-            learning_items_context: &learning_items_context,
-            plan_instr: &plan_instr,
-            formality,
-            dialect_name: dialect.dialect.name(),
-            level_name: language_level.name(),
-            language_level,
-            has_corpus: dialect.has_corpus,
-            mode_checklist_formatted: &mode_checklist_formatted,
-            level_checklist_formatted: &level_checklist_formatted,
-        })
+        build_normal_content(&inputs)
     }
 }
 
@@ -338,6 +397,7 @@ mod tests {
             &None,
             LanguageLevel::Cefr(CefrLevel::B1),
             None,
+            false,
         );
 
         assert!(content.contains("# YOUR ROLE"));
@@ -349,27 +409,24 @@ mod tests {
 
     #[test]
     fn test_build_system_content_normal() {
-        let dialect = Dialect::SpanishArgentinian;
-        let formality = Formality::Informal;
-        let teaching_mode = TeachingMode::Immersive;
         let learning_goals = vec![LearningGoal {
             completed: None,
             goal: "Goal 1".to_string(),
             dialect: Dialect::SpanishArgentinian,
         }];
-        let past_learning_items = PastLearningItems::default();
 
         let content = build_system_content(
-            dialect_features(dialect),
-            formality,
-            teaching_mode,
+            dialect_features(Dialect::SpanishArgentinian),
+            Formality::Informal,
+            TeachingMode::Immersive,
             &learning_goals,
-            &past_learning_items,
+            &PastLearningItems::default(),
             UserGender::NonBinary,
             &None,
             &None,
             LanguageLevel::Cefr(CefrLevel::A2),
             None,
+            true,
         );
 
         assert!(content.contains("# YOUR ROLE"));
@@ -382,35 +439,69 @@ mod tests {
     }
 
     #[test]
+    fn test_build_system_content_without_examples_mimics_dialect() {
+        let content = build_system_content(
+            dialect_features(Dialect::SpanishArgentinian),
+            Formality::Informal,
+            TeachingMode::Immersive,
+            &[],
+            &PastLearningItems::default(),
+            UserGender::NonBinary,
+            &None,
+            &None,
+            LanguageLevel::Cefr(CefrLevel::A2),
+            None,
+            false,
+        );
+
+        assert!(content.contains("MIMIC THE DIALECT"));
+        assert!(!content.contains("MIMIC THE PATTERNS"));
+    }
+
+    fn translation_item(from: &str, to: &str) -> LearningItem {
+        let translated = Translated::new(from.to_string(), to.to_string(), None);
+        LearningItem::new(
+            LearningItemType::Translation(translated),
+            Dialect::SpanishMexican,
+        )
+    }
+
+    fn explanation_item(phrase: &str, explanation: &str) -> LearningItem {
+        let explained = Explained::new(phrase.to_string(), explanation.to_string());
+        LearningItem::new(
+            LearningItemType::Explanation(explained),
+            Dialect::SpanishMexican,
+        )
+    }
+
+    fn learning_step(items: Vec<LearningItem>, title: &str, instructions: &str) -> PlanStep {
+        let mut content = PlanContent::default();
+        content.items.extend(items);
+        PlanStep::new(
+            1,
+            title.to_string(),
+            StepType::Learning { content },
+            instructions.to_string(),
+        )
+    }
+
+    fn plan_of(steps: Vec<PlanStep>) -> LanguagePlan {
+        LanguagePlan::new(
+            "Test Plan".to_string(),
+            Dialect::SpanishMexican,
+            None,
+            steps,
+        )
+    }
+
+    #[test]
     fn test_build_system_content_with_active_plan() {
-        use dialect_coach_shared::models::Dialect;
         use dialect_coach_shared::models::UserState;
         use std::sync::Arc;
         use uuid::Uuid;
 
-        let mut content = PlanContent::default();
-        content.items.push(LearningItem::new(
-            LearningItemType::Translation(Translated::new(
-                "hola".to_string(),
-                "hello".to_string(),
-                None,
-            )),
-            Dialect::SpanishMexican,
-        ));
-
-        let current_step = PlanStep::new(
-            1,
-            "Intro".to_string(),
-            StepType::Learning { content },
-            "Learn basic greetings".to_string(),
-        );
-
-        let plan = LanguagePlan::new(
-            "Test Plan".to_string(),
-            Dialect::SpanishMexican,
-            None,
-            vec![current_step],
-        );
+        let items = vec![translation_item("hola", "hello")];
+        let plan = plan_of(vec![learning_step(items, "Intro", "Learn basic greetings")]);
 
         let mut state = UserState::new(Uuid::new_v4());
         Arc::make_mut(&mut state.language_plans).push(plan.clone());
@@ -432,128 +523,73 @@ mod tests {
 
     #[test]
     fn test_build_plan_system_content() {
-        let mut content = PlanContent::default();
-
-        content.items.push(LearningItem::new(
-            LearningItemType::Translation(Translated::new(
-                "hola".to_string(),
-                "hello".to_string(),
-                None,
-            )),
-            Dialect::SpanishMexican,
-        ));
-        content.items.push(LearningItem::new(
-            LearningItemType::Explanation(Explained::new(
-                "que onda".to_string(),
-                "what's up".to_string(),
-            )),
-            Dialect::SpanishMexican,
-        ));
-
-        let step = PlanStep::new(
-            1,
-            "Test Step".to_string(),
-            StepType::Learning { content },
-            "Use these words".to_string(),
-        );
-
-        let plan = LanguagePlan::new(
-            "Test Plan".to_string(),
-            Dialect::SpanishMexican,
-            None,
-            vec![step],
-        );
+        let items = vec![
+            translation_item("hola", "hello"),
+            explanation_item("que onda", "what's up"),
+        ];
+        let plan = plan_of(vec![learning_step(items, "Test Step", "Use these words")]);
 
         let prompt = build_plan_system_content(&Some(&plan));
 
-        // Check for key prompt elements
-        assert!(
-            prompt.contains("ACTIVE LANGUAGE PLAN"),
-            "Should identify as active plan"
-        );
-        assert!(prompt.contains("Test Step"), "Should contain step title");
-        assert!(
-            prompt.contains("Use these words"),
-            "Should contain instructions"
-        );
-
-        // Check content rendering
-        assert!(
-            prompt.contains("hello"),
-            "Should contain translation target"
-        );
-        assert!(
-            prompt.contains("que onda"),
-            "Should contain explanation phrase"
-        );
-
-        // Check new goal instruction
-        assert!(
-            prompt.contains("Naturally incorporate"),
-            "Should contain new goal instruction"
-        );
+        for (needle, message) in [
+            // Check for key prompt elements
+            ("ACTIVE LANGUAGE PLAN", "Should identify as active plan"),
+            ("Test Step", "Should contain step title"),
+            ("Use these words", "Should contain instructions"),
+            // Check content rendering
+            ("hello", "Should contain translation target"),
+            ("que onda", "Should contain explanation phrase"),
+            // Check new goal instruction
+            (
+                "Naturally incorporate",
+                "Should contain new goal instruction",
+            ),
+        ] {
+            assert!(prompt.contains(needle), "{message}");
+        }
         assert!(
             !prompt.contains("correct them gently"),
             "Should NOT contain old goal instruction"
         );
     }
 
-    #[test]
-    fn test_build_plan_system_content_review_step() {
+    fn review_plan() -> LanguagePlan {
         // Create a learning step with content
-        let mut content1 = PlanContent::default();
-        content1.items.push(LearningItem::new(
-            LearningItemType::Translation(Translated::new(
-                "gracias".to_string(),
-                "thanks".to_string(),
-                None,
-            )),
-            Dialect::SpanishMexican,
-        ));
-
-        let step1 = PlanStep::new(
-            1,
-            "Learning Step".to_string(),
-            StepType::Learning { content: content1 },
-            "Learn this".to_string(),
-        );
-
+        let items = vec![translation_item("gracias", "thanks")];
+        let step1 = learning_step(items, "Learning Step", "Learn this");
         // Create a review step referencing step1
+        let review_step_ids = vec![step1.id];
         let step2 = PlanStep::new(
             2,
             "Review Step".to_string(),
-            StepType::Review {
-                review_step_ids: vec![step1.id],
-            },
+            StepType::Review { review_step_ids },
             "Review this".to_string(),
         );
-
-        let plan = LanguagePlan {
-            id: uuid::Uuid::new_v4(),
-            title: "Test Plan".to_string(),
-            dialect: Dialect::SpanishMexican,
-            description: None,
-            steps: vec![step1, step2],
+        LanguagePlan {
             current_step_index: 1, // Set to Review step
             status: dialect_coach_shared::models::plan::PlanStatus::InProgress,
-            created_at: 0,
-        };
+            ..plan_of(vec![step1, step2])
+        }
+    }
 
-        let prompt = build_plan_system_content(&Some(&plan));
+    #[test]
+    fn test_build_plan_system_content_review_step() {
+        let prompt = build_plan_system_content(&Some(&review_plan()));
 
         assert!(prompt.contains("Current Step: Review Step"));
-        assert!(
-            prompt.contains("REVIEW MATERIALS"),
-            "Should identify materials as review materials"
-        );
-        assert!(
-            prompt.contains("thanks"),
-            "Should contain content from referenced step"
-        );
-        assert!(
-            prompt.contains("The user has learned the listed materials"),
-            "Should contain review-specific goal instruction"
-        );
+        for (needle, message) in [
+            (
+                "REVIEW MATERIALS",
+                "Should identify materials as review materials",
+            ),
+            ("thanks", "Should contain content from referenced step"),
+            (
+                "The user has learned the listed materials",
+                "Should contain review-specific goal instruction",
+            ),
+        ] {
+            assert!(prompt.contains(needle), "{message}");
+        }
     }
 
     #[test]
@@ -575,6 +611,7 @@ mod tests {
             &None,
             LanguageLevel::Cefr(CefrLevel::A2),
             None,
+            false,
         );
 
         assert!(content.contains("Adapt vocabulary, syntax and support to A2 - Elementary using"));
@@ -600,6 +637,7 @@ mod tests {
             &None,
             LanguageLevel::Jlpt(dialect_coach_shared::JlptLevel::N5),
             None,
+            false,
         );
 
         assert!(content.contains("Adapt vocabulary, syntax and support to N5 - Beginner using"));
@@ -624,17 +662,57 @@ mod activity_prompt_tests {
             &None,
             LanguageLevel::Cefr(dialect_coach_shared::CefrLevel::B1),
             Some(super::super::PartnerActivity::Closed),
+            false,
         );
         assert!(text.contains("Resume ordinary conversation without announcing closure"));
         assert!(!text.contains("<active_activity>"));
         assert!(text.contains("natural chatroom with a friend"));
     }
-    #[test]
-    fn activity_prompt_keeps_partner_only_and_adapts_conflicting_rules() {
+    fn activity_prompt(mode: TeachingMode) -> String {
         let activity = super::super::PartnerActivity::Active {
             shared_context: "SHARED_FACT",
             partner_brief: "PARTNER_SECRET",
         };
+        build_system_content(
+            dialect_coach_shared::models::dialect::dialect_features(
+                dialect_coach_shared::Dialect::SpanishMexican,
+            ),
+            Formality::Informal,
+            mode,
+            &[],
+            &PastLearningItems::default(),
+            UserGender::NonBinary,
+            &None,
+            &None,
+            LanguageLevel::Cefr(dialect_coach_shared::CefrLevel::A2),
+            Some(activity),
+            false,
+        )
+    }
+
+    fn assert_activity_prompt(text: &str, mode: TeachingMode) {
+        let shown = mode != TeachingMode::Debug;
+        assert!(!text.contains("NEVER indicate the conversation has ended"));
+        assert!(!text.contains("do NOT engineer situations"));
+        assert!(!text.contains("natural chatroom with a friend"));
+        assert_eq!(
+            text.contains("Now respond to the user's message in your activity partner role"),
+            shown
+        );
+        assert_eq!(text.contains("PARTNER_SECRET"), shown);
+        assert_eq!(
+            text.contains("Follow its reveal conditions, including in the opening"),
+            shown
+        );
+        assert!(
+            text.contains(language_level_instruction(LanguageLevel::Cefr(
+                dialect_coach_shared::CefrLevel::A2
+            )))
+        );
+    }
+
+    #[test]
+    fn activity_prompt_keeps_partner_only_and_adapts_conflicting_rules() {
         for mode in [
             TeachingMode::Immersive,
             TeachingMode::Corrective,
@@ -643,37 +721,7 @@ mod activity_prompt_tests {
             TeachingMode::ErrorFinding,
             TeachingMode::Debug,
         ] {
-            let text = build_system_content(
-                dialect_coach_shared::models::dialect::dialect_features(
-                    dialect_coach_shared::Dialect::SpanishMexican,
-                ),
-                Formality::Informal,
-                mode,
-                &[],
-                &PastLearningItems::default(),
-                UserGender::NonBinary,
-                &None,
-                &None,
-                LanguageLevel::Cefr(dialect_coach_shared::CefrLevel::A2),
-                Some(activity),
-            );
-            assert!(!text.contains("NEVER indicate the conversation has ended"));
-            assert!(!text.contains("do NOT engineer situations"));
-            assert!(!text.contains("natural chatroom with a friend"));
-            assert_eq!(
-                text.contains("Now respond to the user's message in your activity partner role"),
-                mode != TeachingMode::Debug
-            );
-            assert_eq!(text.contains("PARTNER_SECRET"), mode != TeachingMode::Debug);
-            assert_eq!(
-                text.contains("Follow its reveal conditions, including in the opening"),
-                mode != TeachingMode::Debug
-            );
-            assert!(
-                text.contains(language_level_instruction(LanguageLevel::Cefr(
-                    dialect_coach_shared::CefrLevel::A2
-                )))
-            );
+            assert_activity_prompt(&activity_prompt(mode), mode);
         }
     }
 }

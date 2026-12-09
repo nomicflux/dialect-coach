@@ -6,6 +6,7 @@ use tokio::sync::Semaphore;
 use super::super::util::get_message_text;
 use super::ResponseContext;
 use super::examples::{deduplicate_excluding, merge_search_results};
+use crate::qdrant_service::QdrantService;
 use crate::rag_config::RAGConfig;
 
 /// Maximum keyword query attempts one retrieval runs at once, across both search groups.
@@ -73,16 +74,15 @@ impl ResponseContext {
         formality: Formality,
         rag_config: &RAGConfig,
     ) -> Result<(Vec<DialectDocument>, Vec<DialectDocument>)> {
-        if !dialect.has_corpus {
+        let Some(db) = self.qdrant.as_deref() else {
             return Ok((Vec::new(), Vec::new()));
-        }
+        };
         let vectors = self.embed_queries(user_message, conversation_history, dialect.dialect);
         let vectors = vectors.await?;
         let budget = Semaphore::new(KEYWORD_QUERY_PERMITS);
         let primary = primary_group(&dialect.dialect, &formality, rag_config);
         let secondary = secondary_group(&primary, rag_config);
-        self.search_examples(&vectors, primary, secondary, &budget)
-            .await
+        search_examples(db, &vectors, primary, secondary, &budget).await
     }
 
     /// Embeds the message and context while keyword extraction runs, then embeds the keywords.
@@ -122,42 +122,41 @@ impl ResponseContext {
         }
         self.embeddings.embed_batch(keywords).await
     }
+}
 
-    /// Runs both groups together on one keyword budget, then merges primary before secondary.
-    async fn search_examples(
-        &self,
-        vectors: &QueryVectors,
-        primary: SearchGroup<'_>,
-        secondary: SearchGroup<'_>,
-        budget: &Semaphore,
-    ) -> Result<(Vec<DialectDocument>, Vec<DialectDocument>)> {
-        let (primary, secondary) = tokio::join!(
-            self.search_group(vectors, primary, budget),
-            self.search_group(vectors, secondary, budget),
-        );
-        let primary = merge_search_results(primary?);
-        let secondary = deduplicate_excluding(secondary?, &primary);
-        Ok((primary, secondary))
-    }
+/// Runs both groups together on one keyword budget, then merges primary before secondary.
+async fn search_examples(
+    db: &QdrantService,
+    vectors: &QueryVectors,
+    primary: SearchGroup<'_>,
+    secondary: SearchGroup<'_>,
+    budget: &Semaphore,
+) -> Result<(Vec<DialectDocument>, Vec<DialectDocument>)> {
+    let (primary, secondary) = tokio::join!(
+        search_group(db, vectors, primary, budget),
+        search_group(db, vectors, secondary, budget),
+    );
+    let primary = merge_search_results(primary?);
+    let secondary = deduplicate_excluding(secondary?, &primary);
+    Ok((primary, secondary))
+}
 
-    /// Runs one group's content, context, and keyword searches, returned in that order.
-    async fn search_group(
-        &self,
-        vectors: &QueryVectors,
-        group: SearchGroup<'_>,
-        budget: &Semaphore,
-    ) -> Result<Vec<SearchResults>> {
-        let SearchGroup {
-            dialect, formality, ..
-        } = group;
-        let db = &self.qdrant;
-        let (content, context, keywords) = tokio::join!(
-            db.search_by_content(&vectors.content, dialect, formality, group.content),
-            db.search_by_context(&vectors.context, dialect, formality, group.context),
-            db.search_by_keywords(&vectors.keywords, dialect, formality, group.keyword, budget),
-        );
-        Ok(vec![content?, context?, keywords?])
-    }
+/// Runs one group's content, context, and keyword searches, returned in that order.
+async fn search_group(
+    db: &QdrantService,
+    vectors: &QueryVectors,
+    group: SearchGroup<'_>,
+    budget: &Semaphore,
+) -> Result<Vec<SearchResults>> {
+    let SearchGroup {
+        dialect, formality, ..
+    } = group;
+    let (content, context, keywords) = tokio::join!(
+        db.search_by_content(&vectors.content, dialect, formality, group.content),
+        db.search_by_context(&vectors.context, dialect, formality, group.context),
+        db.search_by_keywords(&vectors.keywords, dialect, formality, group.keyword, budget),
+    );
+    Ok(vec![content?, context?, keywords?])
 }
 
 #[cfg(test)]

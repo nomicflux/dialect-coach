@@ -1498,6 +1498,70 @@
         "prompt": "¿Dónde está la bicicleta?",
         "task": "response",
         "temperature": 0.4
+      },
+      {
+        "name": "query:primary:content:limit5",
+        "task": "query"
+      },
+      {
+        "name": "query:primary:context:limit5",
+        "task": "query"
+      },
+      {
+        "name": "query:primary:keyword1:limit5",
+        "task": "query"
+      },
+      {
+        "name": "query:primary:keyword2:limit5",
+        "task": "query"
+      },
+      {
+        "name": "query:primary:keyword3:limit5",
+        "task": "query"
+      },
+      {
+        "name": "query:secondary:content:limit3",
+        "task": "query"
+      },
+      {
+        "name": "query:secondary:context:limit3",
+        "task": "query"
+      },
+      {
+        "name": "query:secondary:keyword1:limit3",
+        "task": "query"
+      },
+      {
+        "name": "query:secondary:keyword2:limit3",
+        "task": "query"
+      },
+      {
+        "name": "query:secondary:keyword3:limit3",
+        "task": "query"
+      },
+      {
+        "prompt": "Role: Extract searchable keywords from user input for Mexican Spanish dialect retrieval.\n\nTask: Extract ALL substantive vocabulary terms in their dictionary form (lemma).\n\nInclude:\n- Nouns (dictionary/singular form)\n- Verbs (dictionary/infinitive form)\n- Slang terms\n- Proper nouns\n- Unusual adjectives/adverbs\n\nExclude:\n- Articles, particles, conjunctions, prepositions\n- Common adjectives/adverbs (very, too, really, etc.)\n\nInput: \"¿Dónde está la bicicleta?\"\n\nReturn keywords sorted alphabetically.",
+        "task": "keywords"
+      },
+      {
+        "task": "embed:content",
+        "texts": [
+          "¿Dónde está la bicicleta?"
+        ]
+      },
+      {
+        "task": "embed:context",
+        "texts": [
+          "Hola ¿Qué necesitas?"
+        ]
+      },
+      {
+        "task": "embed:keywords",
+        "texts": [
+          "alfa",
+          "beta",
+          "gamma"
+        ]
       }
     ],
     "response_usage": [

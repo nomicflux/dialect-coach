@@ -86,10 +86,9 @@ fn render_dialect_options(user: &UserState) -> Html {
         .iter()
         .map(|features| {
             let tts = if features.has_tts() { "🔊" } else { "" };
-            let corpus = if features.has_corpus { "📚" } else { "" };
             html! {
                 <option value={features.dialect.id()} selected={features.dialect == current}>
-                    {format!("{} {} {}", features.dialect.name(), tts, corpus)}
+                    {format!("{} {}", features.dialect.name(), tts)}
                 </option>
             }
         })

@@ -344,7 +344,7 @@ impl UserState {
         language: Language,
         show_experimental: bool,
     ) -> Option<Dialect> {
-        let dialects: Vec<_> = Dialect::for_language(language, false, false)
+        let dialects: Vec<_> = Dialect::all_dialects_for_language(language)
             .iter()
             .map(|&d| dialect_features(d))
             .collect();
@@ -480,7 +480,7 @@ impl UserState {
     }
 
     pub fn current_dialects(&self) -> Vec<DialectWithFeatures> {
-        Dialect::for_language(self.selected_language, false, false)
+        Dialect::all_dialects_for_language(self.selected_language)
             .into_iter()
             .map(dialect_features)
             .filter(|d| self.show_experimental_dialects || !d.is_experimental)
@@ -747,6 +747,22 @@ mod tests {
         UserState::new(Uuid::new_v4())
     }
 
+    fn push_message(state: &mut UserState, text: &str, parent: Option<Uuid>) -> Message {
+        let msg = Message::user_message(text.to_string(), test_metadata(Uuid::new_v4()), parent);
+        Arc::make_mut(&mut state.conversation_history).push(msg.clone());
+        msg
+    }
+
+    fn set_active_path(state: &mut UserState, ids: Vec<Uuid>) {
+        if let Some(branch) = Arc::make_mut(&mut state.branches)
+            .iter_mut()
+            .find(|b| b.id == state.active_branch_id)
+        {
+            branch.leaf_message_id = ids.last().copied();
+            branch.message_ids = ids;
+        }
+    }
+
     #[test]
     fn test_user_state_with_initial_settings() {
         use super::{JlptLevel, LanguageLevel};
@@ -903,31 +919,12 @@ mod tests {
         let mut state = create_test_user_state();
 
         // Create a chain: A → B → C
-        let msg_a = Message::user_message("A".to_string(), test_metadata(Uuid::new_v4()), None);
-        Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-
-        let msg_b = Message::user_message(
-            "B".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_a.id),
-        );
-        Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
-
-        let msg_c = Message::user_message(
-            "C".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_b.id),
-        );
-        Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
+        let msg_a = push_message(&mut state, "A", None);
+        let msg_b = push_message(&mut state, "B", Some(msg_a.id));
+        let msg_c = push_message(&mut state, "C", Some(msg_b.id));
 
         // Set the branch's leaf to msg_c
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
-            branch.message_ids = vec![msg_a.id, msg_b.id, msg_c.id];
-            branch.leaf_message_id = Some(msg_c.id);
-        }
+        set_active_path(&mut state, vec![msg_a.id, msg_b.id, msg_c.id]);
 
         let messages = state.get_active_branch_messages();
         assert_eq!(messages.len(), 3);
@@ -945,32 +942,14 @@ mod tests {
         let mut state = create_test_user_state();
 
         // Create main path: A → B
-        let msg_a = Message::user_message("A".to_string(), test_metadata(Uuid::new_v4()), None);
-        Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-
-        let msg_b = Message::user_message(
-            "B".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_a.id),
-        );
-        Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
+        let msg_a = push_message(&mut state, "A", None);
+        let msg_b = push_message(&mut state, "B", Some(msg_a.id));
 
         // Create alternative path from A: A → X
-        let msg_x = Message::user_message(
-            "X".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_a.id),
-        );
-        Arc::make_mut(&mut state.conversation_history).push(msg_x.clone());
+        let msg_x = push_message(&mut state, "X", Some(msg_a.id));
 
         // Set active branch leaf to B (so path is A → B, not A → X)
-        if let Some(branch) = Arc::make_mut(&mut state.branches)
-            .iter_mut()
-            .find(|b| b.id == state.active_branch_id)
-        {
-            branch.message_ids = vec![msg_a.id, msg_b.id];
-            branch.leaf_message_id = Some(msg_b.id);
-        }
+        set_active_path(&mut state, vec![msg_a.id, msg_b.id]);
 
         let messages = state.get_active_branch_messages();
         assert_eq!(messages.len(), 2);
@@ -985,21 +964,9 @@ mod tests {
         let mut state = create_test_user_state();
 
         // Create a conversation chain A → B → C
-        let msg_a = Message::user_message("A".to_string(), test_metadata(Uuid::new_v4()), None);
-        let msg_b = Message::user_message(
-            "B".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_a.id),
-        );
-        let msg_c = Message::user_message(
-            "C".to_string(),
-            test_metadata(Uuid::new_v4()),
-            Some(msg_b.id),
-        );
-
-        Arc::make_mut(&mut state.conversation_history).push(msg_a.clone());
-        Arc::make_mut(&mut state.conversation_history).push(msg_b.clone());
-        Arc::make_mut(&mut state.conversation_history).push(msg_c.clone());
+        let msg_a = push_message(&mut state, "A", None);
+        let msg_b = push_message(&mut state, "B", Some(msg_a.id));
+        let msg_c = push_message(&mut state, "C", Some(msg_b.id));
 
         // Simulate old data: branch has leaf_message_id but empty message_ids
         let branch = &mut Arc::make_mut(&mut state.branches)[0];
@@ -1288,35 +1255,33 @@ mod tests {
         );
     }
 
+    fn assert_levels_round_trip(levels: Vec<super::LanguageLevel>) {
+        for level in levels {
+            let json = serde_json::to_string(&level).unwrap();
+            let deserialized: super::LanguageLevel = serde_json::from_str(&json).unwrap();
+            assert_eq!(level, deserialized);
+        }
+    }
+
     #[test]
     fn test_language_level_serialization() {
         use super::{CefrLevel, JlptLevel, LanguageLevel};
-        let cefr_levels = vec![
+        assert_levels_round_trip(vec![
             LanguageLevel::Cefr(CefrLevel::A1),
             LanguageLevel::Cefr(CefrLevel::A2),
             LanguageLevel::Cefr(CefrLevel::B1),
             LanguageLevel::Cefr(CefrLevel::B2),
             LanguageLevel::Cefr(CefrLevel::C1),
             LanguageLevel::Cefr(CefrLevel::C2),
-        ];
-        for level in cefr_levels {
-            let json = serde_json::to_string(&level).unwrap();
-            let deserialized: LanguageLevel = serde_json::from_str(&json).unwrap();
-            assert_eq!(level, deserialized);
-        }
+        ]);
 
-        let jlpt_levels = vec![
+        assert_levels_round_trip(vec![
             LanguageLevel::Jlpt(JlptLevel::N5),
             LanguageLevel::Jlpt(JlptLevel::N4),
             LanguageLevel::Jlpt(JlptLevel::N3),
             LanguageLevel::Jlpt(JlptLevel::N2),
             LanguageLevel::Jlpt(JlptLevel::N1),
-        ];
-        for level in jlpt_levels {
-            let json = serde_json::to_string(&level).unwrap();
-            let deserialized: LanguageLevel = serde_json::from_str(&json).unwrap();
-            assert_eq!(level, deserialized);
-        }
+        ]);
     }
 
     #[test]

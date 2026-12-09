@@ -441,40 +441,38 @@ fn validate_user_message(message: &str, dialect: dialect_coach_shared::Dialect) 
     Ok(())
 }
 
-async fn prepare_generation_context(
+type DocumentPair = (Vec<DialectDocument>, Vec<DialectDocument>);
+
+async fn collect_logged_examples(
     ctx: &ResponseContext,
     params: &GenerateResponseParams<'_>,
-) -> Result<(
-    String,
-    Vec<RigMessage>,
-    Vec<DialectDocument>,
-    Vec<DialectDocument>,
-)> {
-    let (primary_examples, secondary_examples) = ctx
-        .collect_examples(
-            params.user_message,
-            params.conversation_history,
-            params.dialect.clone(),
-            params.formality,
-            params.rag_config,
-        )
-        .await
-        .map_err(|e| {
-            tracing::error!(
-                dialect = %params.dialect.dialect.name(),
-                error = %e,
-                "Failed to collect RAG examples for response generation"
-            );
-            e
-        })?;
+) -> Result<DocumentPair> {
+    ctx.collect_examples(
+        params.user_message,
+        params.conversation_history,
+        params.dialect.clone(),
+        params.formality,
+        params.rag_config,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(
+            dialect = %params.dialect.dialect.name(),
+            error = %e,
+            "Failed to collect RAG examples for response generation"
+        );
+        e
+    })
+}
 
+fn system_content_for(params: &GenerateResponseParams<'_>, has_examples: bool) -> String {
     let past_learning_items = PastLearningItems {
         mistakes: params.past_mistakes.to_vec(),
         explained: params.past_explained.to_vec(),
         translated: params.past_translated.to_vec(),
         exploratory: params.past_exploratory.to_vec(),
     };
-    let system_content = build_system_content(
+    build_system_content(
         params.dialect.clone(),
         params.formality,
         params.teaching_mode,
@@ -485,7 +483,22 @@ async fn prepare_generation_context(
         &params.active_plan,
         params.language_level,
         params.activity,
-    );
+        has_examples,
+    )
+}
+
+async fn prepare_generation_context(
+    ctx: &ResponseContext,
+    params: &GenerateResponseParams<'_>,
+) -> Result<(
+    String,
+    Vec<RigMessage>,
+    Vec<DialectDocument>,
+    Vec<DialectDocument>,
+)> {
+    let (primary_examples, secondary_examples) = collect_logged_examples(ctx, params).await?;
+    let has_examples = !primary_examples.is_empty() || !secondary_examples.is_empty();
+    let system_content = system_content_for(params, has_examples);
     tracing::debug!("System content sent to Claude:\n{}", system_content);
     let history_with_examples = build_conversation_history_with_examples(
         params.conversation_history,

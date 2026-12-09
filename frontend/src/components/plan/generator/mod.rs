@@ -59,7 +59,7 @@ pub fn plan_generator(props: &PlanGeneratorProps) -> Html {
                 .into_iter()
                 .find(|l| l.to_string() == input.value())
             {
-                let dialects = Dialect::for_language(language, false, false);
+                let dialects = Dialect::all_dialects_for_language(language);
                 if let Some(first) = dialects.first() {
                     selected_dialect.set(*first);
                 }
@@ -142,45 +142,58 @@ struct GenerateHandlerContext {
     plan_service: Rc<PlanService>,
 }
 
+fn generation_input(ctx: &GenerateHandlerContext) -> (Option<String>, Option<web_sys::File>) {
+    let text = if *ctx.active_tab == Tab::Text {
+        Some((*ctx.text_content).clone())
+    } else {
+        None
+    };
+    let file = if *ctx.active_tab == Tab::File {
+        (*ctx.file_content).clone()
+    } else {
+        None
+    };
+    (text, file)
+}
+
+fn spawn_generation(
+    ctx: &GenerateHandlerContext,
+    text: Option<String>,
+    file: Option<web_sys::File>,
+) {
+    let service = ctx.plan_service.clone();
+    let dialect = *ctx.selected_dialect;
+    let loading = ctx.loading.clone();
+    let error_message = ctx.error_message.clone();
+    let on_plan_generated = ctx.on_plan_generated.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        match service.generate_plan(text, file, dialect).await {
+            Ok(plan) => {
+                loading.set(false);
+                on_plan_generated.emit(plan);
+            }
+            Err(err) => {
+                loading.set(false);
+                error_message.set(Some(err.to_string()));
+            }
+        }
+    });
+}
+
 fn create_generate_handler(ctx: GenerateHandlerContext) -> Callback<MouseEvent> {
     Callback::from(move |e: MouseEvent| {
         e.prevent_default();
         ctx.loading.set(true);
         ctx.error_message.set(None);
 
-        let service = ctx.plan_service.clone();
-        let text = if *ctx.active_tab == Tab::Text {
-            Some((*ctx.text_content).clone())
-        } else {
-            None
-        };
-        let file = if *ctx.active_tab == Tab::File {
-            (*ctx.file_content).clone()
-        } else {
-            None
-        };
-        let dialect = *ctx.selected_dialect;
-        let loading = ctx.loading.clone();
-        let error_message = ctx.error_message.clone();
-        let on_plan_generated = ctx.on_plan_generated.clone();
-
+        let (text, file) = generation_input(&ctx);
         if text.is_none() && file.is_none() {
-            error_message.set(Some("Please provide text or upload a file.".to_string()));
-            loading.set(false);
+            let message = "Please provide text or upload a file.".to_string();
+            ctx.error_message.set(Some(message));
+            ctx.loading.set(false);
             return;
         }
 
-        wasm_bindgen_futures::spawn_local(async move {
-            match service.generate_plan(text, file, dialect).await {
-                Ok(plan) => {
-                    loading.set(false);
-                    on_plan_generated.emit(plan);
-                }
-                Err(err) => {
-                    loading.set(false);
-                    error_message.set(Some(err.to_string()));
-                }
-            }
-        });
+        spawn_generation(&ctx, text, file);
     })
 }

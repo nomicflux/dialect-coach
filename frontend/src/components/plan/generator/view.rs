@@ -1,5 +1,5 @@
 use super::Tab;
-use dialect_coach_shared::models::Dialect;
+use dialect_coach_shared::models::{Dialect, Language};
 use yew::prelude::*;
 
 pub fn render_tabs(active_tab: &Tab, on_tab_click: &Callback<Tab>, disabled: bool) -> Html {
@@ -50,41 +50,60 @@ pub fn render_file_tab(on_change: Callback<Event>, disabled: bool) -> Html {
     }
 }
 
+fn render_language_field(
+    current_language: Language,
+    on_language_change: Callback<Event>,
+    disabled: bool,
+) -> Html {
+    html! {
+        <div class="panel-field">
+            <label>{"Target Language"}</label>
+             <select onchange={on_language_change} disabled={disabled} value={current_language.name()}>
+                {for Language::all().iter().map(|l| {
+                    html! {
+                        <option value={l.name()} selected={*l == current_language}>
+                            {l.name()}
+                        </option>
+                    }
+                })}
+            </select>
+        </div>
+    }
+}
+
+fn render_dialect_field(
+    selected_dialect: &Dialect,
+    on_dialect_change: Callback<Event>,
+    disabled: bool,
+) -> Html {
+    let dialects = Dialect::all_dialects_for_language(selected_dialect.language());
+
+    html! {
+        <div class="panel-field">
+            <label>{"Target Dialect"}</label>
+             <select onchange={on_dialect_change} disabled={disabled} value={selected_dialect.id()}>
+                {for dialects.iter().map(|d| {
+                    html! {
+                        <option value={d.id()} selected={*d == *selected_dialect}>
+                            {d.name()}
+                        </option>
+                    }
+                })}
+            </select>
+        </div>
+    }
+}
+
 pub fn render_dialect_selector(
     selected_dialect: &Dialect,
     on_dialect_change: Callback<Event>,
     on_language_change: Callback<Event>,
     disabled: bool,
 ) -> Html {
-    let current_language = selected_dialect.language();
-    let dialects = Dialect::for_language(current_language, false, false);
-
     html! {
         <>
-            <div class="panel-field">
-                <label>{"Target Language"}</label>
-                 <select onchange={on_language_change} disabled={disabled} value={current_language.name()}>
-                    {for dialect_coach_shared::models::Language::all().iter().map(|l| {
-                        html! {
-                            <option value={l.name()} selected={*l == current_language}>
-                                {l.name()}
-                            </option>
-                        }
-                    })}
-                </select>
-            </div>
-            <div class="panel-field">
-                <label>{"Target Dialect"}</label>
-                 <select onchange={on_dialect_change} disabled={disabled} value={selected_dialect.id()}>
-                    {for dialects.iter().map(|d| {
-                        html! {
-                            <option value={d.id()} selected={*d == *selected_dialect}>
-                                {d.name()}
-                            </option>
-                        }
-                    })}
-                </select>
-            </div>
+            {render_language_field(selected_dialect.language(), on_language_change, disabled)}
+            {render_dialect_field(selected_dialect, on_dialect_change, disabled)}
         </>
     }
 }
